@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/remuda-core", "crates/remudad", "crates/remuda"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/yhou0/remuda"
+homepage = "https://github.com/yhou0/remuda"
+keywords = ["agents", "macos", "tart", "sandbox", "workers"]
+categories = ["command-line-utilities", "development-tools", "virtualization"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+# Public APIs are still being shaped; documentation linting becomes a release gate at v0.1.
+missing_docs = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
