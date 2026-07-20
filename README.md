@@ -6,9 +6,10 @@ Remuda is a self-hosted worker fleet for AI agents and automation. It turns your
 Mac mini hosts—and, later, Linux machines—into clean, capability-matched environments
 that are leased per task and returned to the herd when work is done.
 
-This repository is at the **v0.1 foundation stage**. It is intentionally useful as a
-well-tested domain contract today, but it does **not** yet launch Tart VMs or expose a
-network daemon. Do not use it for production workloads yet.
+This repository is at the **v0.1 pre-release stage**. It now runs a host-local Unix
+socket daemon with a durable session store, a usable CLI, and a conservative Tart
+provider. It is not production-ready yet: durable exec, artifact streaming, credential
+injection, startup leases, and an external security review remain ahead.
 
 ## Why Remuda?
 
@@ -74,10 +75,10 @@ The initial workspace implements and tests the foundation below:
 | Area | Included now | Deliberately deferred |
 | --- | --- | --- |
 | Admission | Exact capability matching, pinned-image validation, host-local capacity checks | Fleet-wide scheduler and control plane |
-| Lifecycle | Explicit session state machine, immutable attempt IDs, restart reconciliation, idempotent stop/destroy | Startup lease, durable SQLite adapter, janitor execution |
-| Providers | Stable provider trait and stateful `mock` provider with fault injection | Tart implementation, Docker, EC2, Firecracker |
-| Clients | `remuda` CLI and an MCP readiness handshake | UDS-over-SSH transport, lease/attach/exec commands |
-| Safety | Typed failures, provider-authoritative guest cwd, no unsafe Rust | Artifact streaming and session credential injection |
+| Lifecycle | Explicit state machine, atomic durable file store, restart reconciliation, idempotent stop/destroy | Startup lease, janitor execution |
+| Providers | Stateful `mock` provider and Tart clone/run/stop/delete adapter | Docker, EC2, Firecracker |
+| Clients | `remuda` CLI over a bounded UDS protocol: `doctor`, `ps`, `lease`, `stop` | SSH UDS forwarding, attach/exec, full MCP tools |
+| Safety | Typed failures, pinned images, provider-authoritative guest cwd, no unsafe Rust | Artifact streaming and session credential injection |
 
 The status table is a contract with contributors: scaffolding is never presented as a
 working VM fleet.
@@ -116,37 +117,69 @@ opt-in component—not a hidden dependency in the first release.
 
 Read the fuller rationale in [docs/architecture.md](docs/architecture.md).
 
-## Try the scaffold
+## Run a local fleet
 
-Requirements: Rust 1.85 or newer. No VM provider, daemon, or database is needed to
-build the current foundation.
+Requirements: Rust 1.85 or newer. The mock provider needs no external service; it is
+useful for integration tests and for learning the API. Start the daemon in one terminal:
 
 ```sh
 git clone https://github.com/yhou0/remuda.git
 cd remuda
 cargo test --workspace
-cargo run -p remudad -- doctor
-cargo run -p remudad --example incident_driven
-cargo run -p remuda -- mcp serve
+cargo run -p remudad -- serve --provider mock \
+  --state-dir .remuda-demo --socket .remuda-demo/remudad.sock
 ```
 
-Expected MCP output is a single JSON-RPC-style readiness notification. It is a protocol
-smoke test, not an MCP implementation yet.
+Then, from another terminal, drive the full lease lifecycle:
+
+```sh
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock doctor
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock lease \
+  --image ghcr.io/example/remuda-macos@sha256:6f1d9e
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock ps
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock stop SESSION_ID
+```
+
+The daemon handles one bounded request per UDS connection. It persists each state change
+by writing `sessions.v1.tmp`, syncing it, and atomically renaming it to `sessions.v1`.
+On restart it compares that source of truth with the provider's resource list before it
+admits new work.
+
+### Use a Tart host
+
+On a macOS host with [Tart](https://tart.run/) installed and an approved digest-pinned
+image, switch `--provider` to `tart`:
+
+```sh
+cargo run -p remudad -- doctor --provider tart
+cargo run -p remudad -- serve --provider tart \
+  --xcode 16.4 --simulator ios-18 \
+  --state-dir .remuda --socket .remuda/remudad.sock
+```
+
+For every accepted lease, the adapter directly invokes `tart clone IMAGE remuda-SESSION`,
+starts it with `tart run --no-graphics`, and later uses `tart stop` plus `tart delete`.
+It never interpolates image references into a shell. The image recipe must establish the
+configured guest working directory (default: `/Users/admin/remuda`).
+
+Tart VM lifecycle is functional; executing arbitrary commands inside the guest is not
+implemented yet, so this release should not be positioned as an agent sandbox service.
 
 ## Repository layout
 
 ```text
 crates/
   remuda-core/  protocol-neutral domain model and provider contract
-  remudad/      host-local admission/lifecycle owner and mock provider
-  remuda/       CLI and MCP entrypoint
+  remuda-wire/  bounded, dependency-free UDS request/response protocol
+  remudad/      daemon, atomic store, mock and Tart providers, UDS server
+  remuda/       thin UDS CLI
 docs/           architecture decisions and contributor-facing design notes
 ```
 
 ## Roadmap
 
-- **v0.1:** Tart provider, SQLite-backed session store, UDS transport, graceful stop,
-  durable exec, artifact streaming, credential-file injection, and CLI/MCP operations.
+- **v0.1:** Durable exec, artifact streaming, credential-file injection, startup leases,
+  and CLI/MCP operations over SSH-forwardable UDS.
 - **v0.2:** Docker provider, credential broker, optional virtiofs workspace integration,
   and a GitHub Actions executor.
 - **v0.3:** Opt-in control plane, fleet registry, and EC2 provider with preemption-aware
