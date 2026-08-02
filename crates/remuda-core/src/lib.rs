@@ -6,6 +6,7 @@ mod capability;
 mod error;
 mod provider;
 mod session;
+mod workspace;
 
 pub use capability::{CapabilitySet, Durability, Isolation};
 pub use error::ValidationError;
@@ -14,8 +15,9 @@ pub use provider::{
     ProviderSession,
 };
 pub use session::{
-    FailureClass, OperationResult, SessionId, SessionPhase, SessionRecord, SessionSpec,
+    AttemptId, FailureClass, OperationResult, SessionId, SessionPhase, SessionRecord, SessionSpec,
 };
+pub use workspace::{WorkspacePath, WorkspaceRoot};
 
 #[cfg(test)]
 mod tests {
@@ -33,8 +35,11 @@ mod tests {
     #[test]
     fn mutable_tags_are_rejected_before_dispatch() {
         let spec = SessionSpec {
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-core-test".into(),
             image_digest: "ghcr.io/acme/macos:latest".into(),
             required_capabilities: CapabilitySet::new(),
+            workspace_root: None,
             relocatable: false,
         };
         assert_eq!(spec.validate(), Err(ValidationError::MutableImageReference));

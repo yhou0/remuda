@@ -12,6 +12,10 @@ categories.workspace = true
 [dependencies]
 remuda-core = { path = "../remuda-core", version = "0.1.0" }
 remuda-wire = { path = "../remuda-wire", version = "0.1.0" }
+serde_json = "1.0"
+
+[dev-dependencies]
+remudad = { path = "../remudad", version = "0.1.0" }
 
 [lints]
 workspace = true

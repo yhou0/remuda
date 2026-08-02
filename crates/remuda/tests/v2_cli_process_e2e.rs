@@ -1,0 +1,207 @@
+//! Public CLI-process coverage for the Hello-first v2 start path.
+
+use remudad::{Daemon, MemoryStore, MockProvider, handle_connection};
+use std::fs;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn start_command_negotiates_v2_and_creates_the_durable_attempt() {
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "remuda-cli-process-test-{}-{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir(&directory).expect("create test directory");
+    let socket = directory.join("remudad.sock");
+    let listener = UnixListener::bind(&socket).expect("bind test socket");
+    let daemon = Arc::new(Daemon::new(
+        MockProvider::default(),
+        MemoryStore::default(),
+        1,
+    ));
+    let handler = Arc::clone(&daemon);
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept CLI connection");
+        handle_connection(&handler, stream).expect("handle CLI connection");
+    });
+
+    let output = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .args([
+            "--socket",
+            socket.to_str().expect("UTF-8 socket path"),
+            "start",
+            "--attempt-id",
+            "att-cli-process",
+            "--idempotency-key",
+            "idem-cli-process",
+            "--image",
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--capability",
+            "os=darwin",
+            "--capability",
+            "xcode=16.4",
+            "--capability",
+            "simulator=ios-18",
+        ])
+        .output()
+        .expect("run remuda CLI");
+
+    server.join().expect("server completed");
+    assert!(
+        output.status.success(),
+        "CLI failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("CLI output is UTF-8");
+    assert!(stdout.contains(r#""attempt_id": "att-cli-process""#));
+    assert!(stdout.contains(r#""phase": "booting""#));
+    let sessions = daemon.sessions().expect("read durable session");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].attempt_id.as_str(), "att-cli-process");
+
+    remove_directory(directory);
+}
+
+#[test]
+fn workspace_read_command_uses_the_session_bound_root_over_the_public_cli() {
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "remuda-cli-workspace-process-test-{}-{sequence}",
+        std::process::id()
+    ));
+    let workspace_root = directory.join("workspace");
+    fs::create_dir(&directory).expect("create test directory");
+    fs::create_dir(&workspace_root).expect("create workspace root");
+    fs::create_dir(workspace_root.join("artifacts")).expect("create artifact directory");
+    fs::write(
+        workspace_root.join("artifacts").join("result.bin"),
+        b"hello\xff",
+    )
+    .expect("write workspace fixture");
+    let socket = directory.join("remudad.sock");
+    let listener = UnixListener::bind(&socket).expect("bind test socket");
+    let daemon = Arc::new(Daemon::new(
+        MockProvider::default(),
+        MemoryStore::default(),
+        1,
+    ));
+    let handler = Arc::clone(&daemon);
+    let server = thread::spawn(move || {
+        for _ in 0..4 {
+            let (stream, _) = listener.accept().expect("accept CLI connection");
+            handle_connection(&handler, stream).expect("handle CLI connection");
+        }
+    });
+
+    assert!(
+        start_workspace_cli(&socket, &workspace_root)
+            .contains(r#""attempt_id": "att-cli-workspace-process""#)
+    );
+    let session = daemon.sessions().expect("read durable session");
+    assert_eq!(session.len(), 1);
+    assert_eq!(
+        session[0]
+            .workspace_root
+            .as_ref()
+            .expect("durable workspace authority")
+            .as_path(),
+        workspace_root
+    );
+
+    let listed = run_cli(
+        &socket,
+        &[
+            "workspace-list",
+            session[0].id.as_str(),
+            "artifacts",
+            "--limit",
+            "10",
+        ],
+        "workspace list",
+    );
+    assert!(listed.contains(r#""name": "result.bin""#));
+
+    let stated = run_cli(
+        &socket,
+        &[
+            "workspace-stat",
+            session[0].id.as_str(),
+            "artifacts/result.bin",
+        ],
+        "workspace stat",
+    );
+    assert!(stated.contains(r#""kind": "file""#));
+    assert!(stated.contains(r#""size_bytes": 6"#));
+
+    let read = run_cli(
+        &socket,
+        &[
+            "workspace-read",
+            session[0].id.as_str(),
+            "artifacts/result.bin",
+            "--offset",
+            "1",
+            "--byte-limit",
+            "5",
+        ],
+        "workspace read",
+    );
+
+    server.join().expect("server completed");
+    assert!(read.contains(r#""workspace_authority": "host_mounted""#));
+    assert!(read.contains(r#""encoding": "base64""#));
+    assert!(read.contains(r#""data": "ZWxsb/8=""#));
+
+    remove_directory(directory);
+}
+
+fn run_cli(socket: &Path, arguments: &[&str], label: &str) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .arg("--socket")
+        .arg(socket)
+        .args(arguments)
+        .output()
+        .unwrap_or_else(|error| panic!("run {label} CLI: {error}"));
+    assert!(
+        output.status.success(),
+        "{label} CLI failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap_or_else(|error| panic!("{label} output is UTF-8: {error}"))
+}
+
+fn start_workspace_cli(socket: &Path, workspace_root: &Path) -> String {
+    run_cli(
+        socket,
+        &[
+            "start",
+            "--attempt-id",
+            "att-cli-workspace-process",
+            "--idempotency-key",
+            "idem-cli-workspace-process",
+            "--image",
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--capability",
+            "os=darwin",
+            "--capability",
+            "xcode=16.4",
+            "--capability",
+            "simulator=ios-18",
+            "--workspace-root",
+            workspace_root.to_str().expect("UTF-8 workspace path"),
+        ],
+        "workspace start",
+    )
+}
+
+fn remove_directory(path: PathBuf) {
+    fs::remove_dir_all(path).expect("remove test directory");
+}

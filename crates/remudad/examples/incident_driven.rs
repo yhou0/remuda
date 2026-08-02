@@ -1,10 +1,15 @@
 //! A runnable tour of the failure modes Remuda is designed to make boring.
 
-use remuda_core::{CapabilitySet, Durability, FailureClass, Isolation, SessionPhase, SessionSpec};
+use remuda_core::{
+    AttemptId, CapabilitySet, Durability, FailureClass, Isolation, SessionPhase, SessionSpec,
+};
 use remudad::{Daemon, MemoryStore, MockProvider};
 
 fn request(xcode: &str) -> SessionSpec {
+    let attempt_id = AttemptId::new();
     SessionSpec {
+        idempotency_key: format!("example.{}", attempt_id.as_str()),
+        attempt_id,
         image_digest: "ghcr.io/example/remuda-macos@sha256:6f1d9e".into(),
         required_capabilities: CapabilitySet::new()
             .with_fact("os", "darwin")
@@ -12,6 +17,7 @@ fn request(xcode: &str) -> SessionSpec {
             .with_fact("simulator", "ios-18")
             .with_isolation(Isolation::Vm)
             .with_durability(Durability::Durable),
+        workspace_root: None,
         relocatable: false,
     }
 }

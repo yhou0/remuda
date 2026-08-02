@@ -64,4 +64,19 @@ impl CapabilitySet {
             && (required.isolation.is_none() || self.isolation == required.isolation)
             && (required.durability.is_none() || self.durability == required.durability)
     }
+
+    /// Returns a deterministic representation suitable for an immutable request fingerprint.
+    #[must_use]
+    pub fn canonical_description(&self) -> String {
+        let facts = self
+            .facts
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        format!(
+            "facts={facts}\nisolation={:?}\ndurability={:?}",
+            self.isolation, self.durability
+        )
+    }
 }

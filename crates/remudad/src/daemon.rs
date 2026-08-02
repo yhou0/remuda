@@ -1,15 +1,32 @@
-use crate::{SessionStore, StoreError};
+use crate::{
+    SessionStore, StoreError, WorkspaceEntry, WorkspaceError, WorkspaceMetadata, WorkspaceReader,
+};
 use remuda_core::{
     CreatedSession, FailureClass, OperationResult, Provider, ProviderError, SessionId,
-    SessionPhase, SessionRecord, SessionSpec,
+    SessionPhase, SessionRecord, SessionSpec, WorkspacePath,
 };
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 /// The single host-local admission and lifecycle owner.
 pub struct Daemon<P, S> {
     provider: P,
     store: S,
     max_sessions: usize,
+    admission_lock: Mutex<()>,
+}
+
+/// Failure while resolving the workspace authority for one durable session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkspaceAccessError {
+    /// The durable session record is absent.
+    SessionNotFound,
+    /// The durable session does not grant a host workspace root.
+    WorkspaceNotGranted,
+    /// The durable store could not be read.
+    StoreUnavailable,
+    /// A descriptor-safe workspace operation failed.
+    Workspace(WorkspaceError),
 }
 
 impl<P: Provider, S: SessionStore> Daemon<P, S> {
@@ -20,6 +37,7 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             provider,
             store,
             max_sessions,
+            admission_lock: Mutex::new(()),
         }
     }
 
@@ -43,6 +61,41 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 error.to_string(),
             );
         }
+        let Ok(_admission_guard) = self.admission_lock.lock() else {
+            return OperationResult::failure(
+                FailureClass::TransientInfrastructure,
+                causation_id,
+                "admission lock is unavailable",
+            );
+        };
+        let records = match self.store.all() {
+            Ok(records) => records,
+            Err(error) => return store_failure(causation_id, error),
+        };
+        let fingerprint = spec.fingerprint();
+        if let Some(existing) = records
+            .iter()
+            .find(|record| record.idempotency_key == spec.idempotency_key)
+        {
+            if existing.attempt_id == spec.attempt_id && existing.request_fingerprint == fingerprint
+            {
+                return OperationResult::success(existing.clone(), causation_id);
+            }
+            return OperationResult::failure(
+                FailureClass::AuthorActionable,
+                causation_id,
+                "idempotency key is already bound to a different immutable request",
+            );
+        }
+        if let Some(workspace_root) = &spec.workspace_root {
+            if let Err(error) = WorkspaceReader::open(workspace_root.as_path()) {
+                return OperationResult::failure(
+                    FailureClass::AuthorActionable,
+                    causation_id,
+                    error.to_string(),
+                );
+            }
+        }
         if !self
             .provider
             .capabilities()
@@ -54,13 +107,10 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 "provider does not exactly satisfy requested capabilities",
             );
         }
-        let active = match self.store.all() {
-            Ok(records) => records
-                .into_iter()
-                .filter(|record| record.phase.consumes_capacity())
-                .count(),
-            Err(error) => return store_failure(causation_id, error),
-        };
+        let active = records
+            .iter()
+            .filter(|record| record.phase.consumes_capacity())
+            .count();
         if active >= self.max_sessions {
             return OperationResult::failure(
                 FailureClass::CapacityBusy,
@@ -71,12 +121,20 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
 
         let mut record = SessionRecord {
             id: SessionId::new(),
-            phase: SessionPhase::Provisioning,
+            attempt_id: spec.attempt_id.clone(),
+            idempotency_key: spec.idempotency_key.clone(),
+            request_fingerprint: fingerprint,
+            phase: SessionPhase::Accepted,
             provider_resource_id: None,
             guest_cwd: None,
+            workspace_root: spec.workspace_root.clone(),
             causation_id: causation_id.clone(),
         };
         if let Err(error) = self.store.insert(record.clone()) {
+            return store_failure(causation_id, error);
+        }
+        record.phase = SessionPhase::Provisioning;
+        if let Err(error) = self.store.save(record.clone()) {
             return store_failure(causation_id, error);
         }
         match self.provider.create(&record.id, spec) {
@@ -84,19 +142,17 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 resource_id,
                 guest_cwd,
             }) => {
-                record.phase = SessionPhase::Running;
+                record.phase = SessionPhase::Booting;
                 record.provider_resource_id = Some(resource_id);
                 record.guest_cwd = Some(guest_cwd);
                 match self.store.save(record.clone()) {
                     Ok(()) => OperationResult::success(record, causation_id),
-                    Err(error) => store_failure(causation_id, error),
+                    Err(error) => {
+                        self.compensate_after_booting_save_failure(record, causation_id, error)
+                    }
                 }
             }
-            Err(error) => {
-                record.phase = SessionPhase::Failed;
-                let _ = self.store.save(record);
-                provider_failure(causation_id, error)
-            }
+            Err(error) => self.compensate_after_create_error(record, causation_id, error),
         }
     }
 
@@ -107,6 +163,54 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
     /// Returns an error when the durable store cannot be read.
     pub fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
         self.store.all()
+    }
+
+    /// Lists bounded entries below a session's durable host-workspace authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed access error when the session authority or descriptor operation is absent.
+    pub fn list_workspace(
+        &self,
+        id: &SessionId,
+        path: &WorkspacePath,
+        maximum_entries: usize,
+    ) -> Result<Vec<WorkspaceEntry>, WorkspaceAccessError> {
+        self.workspace_reader(id)?
+            .list(path, maximum_entries)
+            .map_err(WorkspaceAccessError::Workspace)
+    }
+
+    /// Returns metadata below a session's durable host-workspace authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed access error when the session authority or descriptor operation is absent.
+    pub fn stat_workspace(
+        &self,
+        id: &SessionId,
+        path: &WorkspacePath,
+    ) -> Result<WorkspaceMetadata, WorkspaceAccessError> {
+        self.workspace_reader(id)?
+            .stat(path)
+            .map_err(WorkspaceAccessError::Workspace)
+    }
+
+    /// Reads bounded bytes below a session's durable host-workspace authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed access error when the session authority or descriptor operation is absent.
+    pub fn read_workspace(
+        &self,
+        id: &SessionId,
+        path: &WorkspacePath,
+        offset: u64,
+        byte_limit: u64,
+    ) -> Result<Vec<u8>, WorkspaceAccessError> {
+        self.workspace_reader(id)?
+            .read(path, offset, byte_limit)
+            .map_err(WorkspaceAccessError::Workspace)
     }
 
     /// Stops and idempotently destroys a running session, returning its capacity slot.
@@ -126,25 +230,29 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 );
             }
         };
-        if record.phase == SessionPhase::Destroyed {
+        if matches!(record.phase, SessionPhase::Destroyed | SessionPhase::Failed) {
             return OperationResult::success(record, causation_id);
         }
-        if !record.phase.can_transition_to(SessionPhase::Stopping) {
+        let needs_provider_cleanup = record.phase != SessionPhase::Accepted;
+        if record.phase != SessionPhase::Stopping
+            && !record.phase.can_transition_to(SessionPhase::Stopping)
+        {
             return OperationResult::failure(
                 FailureClass::AuthorActionable,
                 causation_id,
                 format!("session cannot stop from phase {:?}", record.phase),
             );
         }
-        record.phase = SessionPhase::Stopping;
-        if let Err(error) = self.store.save(record.clone()) {
-            return store_failure(causation_id, error);
+        if record.phase != SessionPhase::Stopping {
+            record.phase = SessionPhase::Stopping;
+            if let Err(error) = self.store.save(record.clone()) {
+                return store_failure(causation_id, error);
+            }
         }
-        if let Err(error) = self.provider.stop(id) {
-            return provider_failure(causation_id, error);
-        }
-        if let Err(error) = self.provider.destroy(id) {
-            return provider_failure(causation_id, error);
+        if needs_provider_cleanup {
+            if let Err(error) = self.cleanup_provider_resource(id) {
+                return provider_failure(causation_id, error);
+            }
         }
         record.phase = SessionPhase::Destroyed;
         match self.store.save(record.clone()) {
@@ -168,7 +276,19 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             .collect();
         let mut changed = Vec::new();
         for mut record in self.store.all()? {
-            if record.phase.consumes_capacity() && !provider_ids.contains(&record.id) {
+            if matches!(
+                record.phase,
+                SessionPhase::Provisioning | SessionPhase::Stopping
+            ) && provider_ids.contains(&record.id)
+            {
+                record.phase = SessionPhase::Stopping;
+                self.store.save(record.clone())?;
+                self.cleanup_provider_resource(&record.id)
+                    .map_err(provider_store_error)?;
+                record.phase = SessionPhase::Destroyed;
+                self.store.save(record.clone())?;
+                changed.push(record.id);
+            } else if record.phase.consumes_capacity() && !provider_ids.contains(&record.id) {
                 record.phase = SessionPhase::Failed;
                 self.store.save(record.clone())?;
                 changed.push(record.id);
@@ -183,6 +303,67 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             .into_iter()
             .find(|record| &record.id == id)
             .ok_or_else(|| StoreError("session does not exist".into()))
+    }
+
+    fn workspace_reader(&self, id: &SessionId) -> Result<WorkspaceReader, WorkspaceAccessError> {
+        let record = self
+            .store
+            .all()
+            .map_err(|_| WorkspaceAccessError::StoreUnavailable)?
+            .into_iter()
+            .find(|record| &record.id == id)
+            .ok_or(WorkspaceAccessError::SessionNotFound)?;
+        let workspace_root = record
+            .workspace_root
+            .ok_or(WorkspaceAccessError::WorkspaceNotGranted)?;
+        WorkspaceReader::open(workspace_root.as_path()).map_err(WorkspaceAccessError::Workspace)
+    }
+
+    fn compensate_after_booting_save_failure(
+        &self,
+        mut record: SessionRecord,
+        causation_id: String,
+        persistence_error: StoreError,
+    ) -> OperationResult<SessionRecord> {
+        record.phase = SessionPhase::Stopping;
+        let _ = self.store.save(record.clone());
+        if let Err(error) = self.cleanup_provider_resource(&record.id) {
+            return provider_failure(causation_id, error);
+        }
+        record.phase = SessionPhase::Destroyed;
+        match self.store.save(record) {
+            Ok(()) => store_failure(causation_id, persistence_error),
+            Err(error) => store_failure(causation_id, error),
+        }
+    }
+
+    fn compensate_after_create_error(
+        &self,
+        mut record: SessionRecord,
+        causation_id: String,
+        create_error: ProviderError,
+    ) -> OperationResult<SessionRecord> {
+        record.phase = SessionPhase::Stopping;
+        let _ = self.store.save(record.clone());
+        if let Err(error) = self.cleanup_provider_resource(&record.id) {
+            return provider_failure(causation_id, error);
+        }
+        record.phase = SessionPhase::Destroyed;
+        if let Err(error) = self.store.save(record) {
+            return store_failure(causation_id, error);
+        }
+        provider_failure(causation_id, create_error)
+    }
+
+    fn cleanup_provider_resource(&self, id: &SessionId) -> Result<(), ProviderError> {
+        match self.provider.stop(id) {
+            Ok(()) | Err(ProviderError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        match self.provider.destroy(id) {
+            Ok(()) | Err(ProviderError::NotFound) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 

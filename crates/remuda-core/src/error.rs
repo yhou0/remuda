@@ -7,6 +7,14 @@ pub enum ValidationError {
     MutableImageReference,
     /// A session identifier was malformed.
     InvalidSessionId,
+    /// An immutable caller attempt identifier was malformed.
+    InvalidAttemptId,
+    /// An idempotency key was empty, too long, or unsafe for durable storage.
+    InvalidIdempotencyKey,
+    /// A host-workspace relative path was empty, absolute, or contained an unsafe component.
+    InvalidWorkspacePath,
+    /// A host-workspace root was empty, relative, oversized, or contained a NUL byte.
+    InvalidWorkspaceRoot,
 }
 
 impl fmt::Display for ValidationError {
@@ -16,6 +24,10 @@ impl fmt::Display for ValidationError {
                 formatter.write_str("image reference must contain a non-empty @sha256: digest")
             }
             Self::InvalidSessionId => formatter.write_str("invalid session identifier"),
+            Self::InvalidAttemptId => formatter.write_str("invalid immutable attempt identifier"),
+            Self::InvalidIdempotencyKey => formatter.write_str("invalid idempotency key"),
+            Self::InvalidWorkspacePath => formatter.write_str("invalid relative workspace path"),
+            Self::InvalidWorkspaceRoot => formatter.write_str("invalid absolute workspace root"),
         }
     }
 }

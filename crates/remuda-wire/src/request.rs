@@ -1,5 +1,5 @@
 use crate::{MAX_FRAME_BYTES, WireError, escape::escape_field, escape::unescape_field};
-use remuda_core::{CapabilitySet, Durability, Isolation, SessionId, SessionSpec};
+use remuda_core::{AttemptId, CapabilitySet, Durability, Isolation, SessionId, SessionSpec};
 
 /// A client command accepted by a v0.1 daemon.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,7 +31,10 @@ impl LeaseRequest {
     /// Converts this constrained wire request to a provider-neutral domain request.
     #[must_use]
     pub fn session_spec(&self) -> SessionSpec {
+        let attempt_id = AttemptId::new();
         SessionSpec {
+            idempotency_key: format!("v1.{}", attempt_id.as_str()),
+            attempt_id,
             image_digest: self.image_digest.clone(),
             required_capabilities: CapabilitySet::new()
                 .with_fact("os", "darwin")
@@ -39,6 +42,7 @@ impl LeaseRequest {
                 .with_fact("simulator", self.simulator.clone())
                 .with_isolation(Isolation::Vm)
                 .with_durability(Durability::Durable),
+            workspace_root: None,
             relocatable: false,
         }
     }

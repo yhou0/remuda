@@ -1,4 +1,4 @@
-use crate::{CapabilitySet, ValidationError};
+use crate::{CapabilitySet, ValidationError, WorkspaceRoot};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -58,13 +58,64 @@ impl fmt::Display for SessionId {
     }
 }
 
+/// A caller-supplied immutable identifier for one logical work attempt.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct AttemptId(String);
+
+impl AttemptId {
+    /// Generates an opaque attempt ID for v0.1 compatibility callers.
+    #[must_use]
+    pub fn new() -> Self {
+        let session_id = SessionId::new();
+        Self(session_id.as_str().replacen("ses_", "att_", 1))
+    }
+
+    /// Parses a caller-supplied immutable attempt ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for empty, oversized, or unsafe identifiers.
+    pub fn parse(value: impl Into<String>) -> Result<Self, ValidationError> {
+        let value = value.into();
+        if valid_identifier(&value, 128) {
+            Ok(Self(value))
+        } else {
+            Err(ValidationError::InvalidAttemptId)
+        }
+    }
+
+    /// Returns the protocol representation.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for AttemptId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for AttemptId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
 /// An immutable request accepted by the host-local admission owner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSpec {
+    /// Caller-owned immutable work-attempt identity.
+    pub attempt_id: AttemptId,
+    /// Opaque key that maps exactly one immutable request to one durable record.
+    pub idempotency_key: String,
     /// Pinned OCI image reference. Mutable tags are rejected at the API boundary.
     pub image_digest: String,
     /// Capabilities that must be met exactly before a provider is touched.
     pub required_capabilities: CapabilitySet,
+    /// Optional host workspace root granted to this session.
+    pub workspace_root: Option<WorkspaceRoot>,
     /// Allows a future provider to move work after interruption.
     pub relocatable: bool,
 }
@@ -77,19 +128,46 @@ impl SessionSpec {
     /// Returns [`ValidationError::MutableImageReference`] unless `image_digest` has a
     /// non-empty OCI SHA-256 digest component.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.image_digest.contains("@sha256:") && !self.image_digest.ends_with("@sha256:") {
-            Ok(())
-        } else {
-            Err(ValidationError::MutableImageReference)
+        if !self.image_digest.contains("@sha256:") || self.image_digest.ends_with("@sha256:") {
+            return Err(ValidationError::MutableImageReference);
         }
+        if !valid_idempotency_key(&self.idempotency_key) {
+            return Err(ValidationError::InvalidIdempotencyKey);
+        }
+        Ok(())
+    }
+
+    /// Returns the durable, non-secret identity used to detect idempotency conflicts.
+    #[must_use]
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "attempt={}\nimage={}\ncapabilities={}\nworkspace_root={}\nrelocatable={}",
+            self.attempt_id,
+            self.image_digest,
+            self.required_capabilities.canonical_description(),
+            self.workspace_root
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), ToString::to_string),
+            self.relocatable
+        )
     }
 }
 
 /// Lifecycle states, including preemption states reserved for future providers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionPhase {
+    /// A validated request has durably reserved host capacity before provider work starts.
+    Accepted,
     /// A durable attempt exists but provider creation is incomplete.
     Provisioning,
+    /// The provider resource exists but has not yet proved guest readiness.
+    Booting,
+    /// The guest has provider-backed readiness evidence but no attach proof.
+    GuestReady,
+    /// The daemon is establishing the workload transport.
+    Attaching,
+    /// The transport producer acknowledged the exact attempt identity.
+    Attached,
     /// The provider resource is ready for work.
     Running,
     /// The provider requested a graceful exit before capacity reclamation.
@@ -112,7 +190,16 @@ impl SessionPhase {
     pub const fn consumes_capacity(self) -> bool {
         matches!(
             self,
-            Self::Provisioning | Self::Running | Self::Draining | Self::Relocating | Self::Stopping
+            Self::Accepted
+                | Self::Provisioning
+                | Self::Booting
+                | Self::GuestReady
+                | Self::Attaching
+                | Self::Attached
+                | Self::Running
+                | Self::Draining
+                | Self::Relocating
+                | Self::Stopping
         )
     }
 
@@ -122,7 +209,22 @@ impl SessionPhase {
         matches!(
             (self, next),
             (
+                Self::Accepted,
+                Self::Provisioning | Self::Stopping | Self::Failed
+            ) | (
                 Self::Provisioning,
+                Self::Booting | Self::Stopping | Self::Failed
+            ) | (
+                Self::Booting,
+                Self::GuestReady | Self::Stopping | Self::Failed
+            ) | (
+                Self::GuestReady,
+                Self::Attaching | Self::Stopping | Self::Failed
+            ) | (
+                Self::Attaching,
+                Self::Attached | Self::Stopping | Self::Failed
+            ) | (
+                Self::Attached,
                 Self::Running | Self::Stopping | Self::Failed
             ) | (
                 Self::Running,
@@ -141,7 +243,12 @@ impl SessionPhase {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Accepted => "accepted",
             Self::Provisioning => "provisioning",
+            Self::Booting => "booting",
+            Self::GuestReady => "guest-ready",
+            Self::Attaching => "attaching",
+            Self::Attached => "attached",
             Self::Running => "running",
             Self::Draining => "draining",
             Self::Evicted => "evicted",
@@ -156,7 +263,12 @@ impl SessionPhase {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
+            "accepted" => Some(Self::Accepted),
             "provisioning" => Some(Self::Provisioning),
+            "booting" => Some(Self::Booting),
+            "guest-ready" => Some(Self::GuestReady),
+            "attaching" => Some(Self::Attaching),
+            "attached" => Some(Self::Attached),
             "running" => Some(Self::Running),
             "draining" => Some(Self::Draining),
             "evicted" => Some(Self::Evicted),
@@ -174,14 +286,34 @@ impl SessionPhase {
 pub struct SessionRecord {
     /// Immutable attempt identity.
     pub id: SessionId,
+    /// Caller-owned immutable work-attempt identity.
+    pub attempt_id: AttemptId,
+    /// Durable idempotency key that identifies this attempt's immutable request.
+    pub idempotency_key: String,
+    /// Non-secret fingerprint used to reject conflicting idempotency-key reuse.
+    pub request_fingerprint: String,
     /// Current state-machine phase.
     pub phase: SessionPhase,
     /// Provider-specific backing resource identity, once provisioned.
     pub provider_resource_id: Option<String>,
     /// Provider-authoritative working directory in the guest.
     pub guest_cwd: Option<String>,
+    /// Host workspace root granted to this session, if any.
+    pub workspace_root: Option<WorkspaceRoot>,
     /// An opaque correlation key propagated in events and typed results.
     pub causation_id: String,
+}
+
+fn valid_identifier(value: &str, maximum_bytes: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= maximum_bytes
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn valid_idempotency_key(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
 /// Structured failures that let the caller own retry policy.

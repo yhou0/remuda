@@ -7,12 +7,17 @@ mod mock;
 mod server;
 mod store;
 mod tart;
+mod workspace;
 
-pub use daemon::Daemon;
+pub use daemon::{Daemon, WorkspaceAccessError};
 pub use mock::MockProvider;
-pub use server::{ServerError, serve};
+pub use server::{ServerError, handle_connection, serve};
 pub use store::{FileSessionStore, MemoryStore, SessionStore, StoreError};
 pub use tart::{TartConfig, TartProvider};
+pub use workspace::{
+    MAX_WORKSPACE_LIST_ENTRIES, MAX_WORKSPACE_READ_BYTES, WorkspaceEntry, WorkspaceEntryKind,
+    WorkspaceError, WorkspaceMetadata, WorkspaceReader,
+};
 
 #[cfg(test)]
 mod tests;

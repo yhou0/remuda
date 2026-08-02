@@ -77,8 +77,8 @@ The initial workspace implements and tests the foundation below:
 | Admission | Exact capability matching, pinned-image validation, host-local capacity checks | Fleet-wide scheduler and control plane |
 | Lifecycle | Explicit state machine, atomic durable file store, restart reconciliation, idempotent stop/destroy | Startup lease, janitor execution |
 | Providers | Stateful `mock` provider and Tart clone/run/stop/delete adapter | Docker, EC2, Firecracker |
-| Clients | `remuda` CLI over a bounded UDS protocol: `doctor`, `ps`, `lease`, `stop` | SSH UDS forwarding, attach/exec, full MCP tools |
-| Safety | Typed failures, pinned images, provider-authoritative guest cwd, no unsafe Rust | Artifact streaming and session credential injection |
+| Clients | Remuda CLI with Hello-first v2 UDS operations: hello, doctor, inspect, start, stop, and descriptor-safe workspace list/stat/read; legacy lease remains for v0.1 compatibility | SSH UDS forwarding, attach/exec, full MCP tools |
+| Safety | Typed failures, pinned images, provider-authoritative guest cwd, session-bound workspace authority, no unsafe Rust | Artifact streaming and session credential injection |
 
 The status table is a contract with contributors: scaffolding is never presented as a
 working VM fleet.
@@ -133,17 +133,35 @@ cargo run -p remudad -- serve --provider mock \
 Then, from another terminal, drive the full lease lifecycle:
 
 ```sh
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock hello
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock doctor
-cargo run -p remuda -- --socket .remuda-demo/remudad.sock lease \
-  --image ghcr.io/example/remuda-macos@sha256:6f1d9e
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock start \
+  --attempt-id att-demo --idempotency-key idem-demo \
+  --image ghcr.io/example/remuda-macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --capability os=darwin --capability xcode=16.4 --capability simulator=ios-18 \
+  --workspace-root "$(pwd)"
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock ps
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-list SESSION_ID crates --limit 100
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-stat SESSION_ID Cargo.toml
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-read SESSION_ID Cargo.toml --offset 0 --byte-limit 4096
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock stop SESSION_ID
 ```
 
-The daemon handles one bounded request per UDS connection. It persists each state change
-by writing `sessions.v1.tmp`, syncing it, and atomically renaming it to `sessions.v1`.
-On restart it compares that source of truth with the provider's resource list before it
-admits new work.
+The v2 daemon connection begins with Hello and then carries one bounded control
+operation; the legacy v0.1 connection carries one bounded request. A session may opt
+into one existing absolute host workspace root. Each list, stat, or read operation
+reopens that durable authority with descriptor-relative no-follow traversal; it rejects
+traversal and every symlink, and cleanup never deletes the root. Reads return opaque
+bytes as base64 and are capped at 128 KiB so the response remains inside the 256 KiB
+v2 control-frame bound. A v2 response with `ok: false` is still printed as structured
+JSON, but the CLI exits non-zero so automation cannot mistake a typed daemon error for
+success.
+
+The daemon persists each state change by writing `sessions.v3.tmp`, syncing it, and
+atomically renaming it to `sessions.v3`. On first open it migrates either `sessions.v1`
+or `sessions.v2` without deleting the source file; the v2 migration preserves the
+no-workspace idempotency fingerprint. On restart it compares durable state with the
+provider's resource list before it admits new work.
 
 ### Use a Tart host
 

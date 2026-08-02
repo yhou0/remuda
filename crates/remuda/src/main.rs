@@ -2,8 +2,10 @@
 
 mod client;
 
-use remuda_core::SessionId;
+use remuda_core::{SessionId, WorkspacePath, WorkspaceRoot};
 use remuda_wire::{LeaseRequest, Request};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn main() {
@@ -35,25 +37,53 @@ fn run(mut arguments: Vec<String>) -> Result<(), String> {
         .first()
         .map(String::as_str)
         .ok_or("missing command")?;
-    let request = match command {
-        "doctor" if arguments.len() == 1 => Request::Doctor,
-        "ps" if arguments.len() == 1 => Request::Ps,
-        "lease" => Request::Lease(LeaseRequest {
-            image_digest: required_option(&mut arguments, "--image")?,
-            xcode: take_option(&mut arguments, "--xcode").unwrap_or_else(|| "16.4".into()),
-            simulator: take_option(&mut arguments, "--simulator")
-                .unwrap_or_else(|| "ios-18".into()),
-            causation_id: take_option(&mut arguments, "--causation")
-                .unwrap_or_else(|| "cli".into()),
-        }),
-        "stop" if arguments.len() >= 2 => Request::Stop {
-            id: SessionId::parse(arguments[1].clone()).map_err(|error| error.to_string())?,
-            causation_id: take_option(&mut arguments, "--causation")
-                .unwrap_or_else(|| "cli".into()),
-        },
-        _ => return Err(usage()),
-    };
-    client::call(&socket, &request)
+    match command {
+        "hello" if arguments.len() == 1 => client::call_v2_hello(&socket),
+        "doctor" if arguments.len() == 1 => {
+            client::call_v2(&socket, "cli-doctor", "Doctor", &json!({}))
+        }
+        "ps" | "inspect" if arguments.len() == 1 => {
+            client::call_v2(&socket, "cli-inspect", "InspectSessions", &json!({}))
+        }
+        "start" => {
+            let (request_id, body) = start_body(&mut arguments)?;
+            client::call_v2(&socket, &request_id, "StartSession", &body)
+        }
+        "stop" if arguments.len() == 2 => {
+            let session_id =
+                SessionId::parse(arguments[1].clone()).map_err(|error| error.to_string())?;
+            client::call_v2(
+                &socket,
+                "cli-stop",
+                "StopSession",
+                &json!({"session_id": session_id.as_str()}),
+            )
+        }
+        "workspace-list" => {
+            let body = workspace_list_body(&mut arguments)?;
+            client::call_v2(&socket, "cli-workspace-list", "ListWorkspace", &body)
+        }
+        "workspace-stat" => {
+            let body = workspace_stat_body(&arguments)?;
+            client::call_v2(&socket, "cli-workspace-stat", "StatWorkspace", &body)
+        }
+        "workspace-read" => {
+            let body = workspace_read_body(&mut arguments)?;
+            client::call_v2(&socket, "cli-workspace-read", "ReadWorkspace", &body)
+        }
+        "lease" => {
+            let request = Request::Lease(LeaseRequest {
+                image_digest: required_option(&mut arguments, "--image")?,
+                xcode: take_option(&mut arguments, "--xcode").unwrap_or_else(|| "16.4".into()),
+                simulator: take_option(&mut arguments, "--simulator")
+                    .unwrap_or_else(|| "ios-18".into()),
+                causation_id: take_option(&mut arguments, "--causation")
+                    .unwrap_or_else(|| "cli".into()),
+            });
+            client::call(&socket, &request)
+        }
+        _ => Err(usage()),
+    }
 }
 
 fn take_option(arguments: &mut Vec<String>, option: &str) -> Option<String> {
@@ -69,7 +99,220 @@ fn required_option(arguments: &mut Vec<String>, option: &str) -> Result<String, 
     take_option(arguments, option).ok_or_else(|| format!("missing required {option}"))
 }
 
+fn start_body(arguments: &mut Vec<String>) -> Result<(String, Value), String> {
+    let request_id = take_option(arguments, "--request-id").unwrap_or_else(|| "cli-start".into());
+    let attempt_id = required_option(arguments, "--attempt-id")?;
+    let idempotency_key = required_option(arguments, "--idempotency-key")?;
+    let image = required_option(arguments, "--image")?;
+    let workspace_root = take_option(arguments, "--workspace-root");
+    let (reference, digest) = image
+        .rsplit_once('@')
+        .filter(|(reference, digest)| !reference.is_empty() && !digest.is_empty())
+        .ok_or("start --image must be REFERENCE@sha256:LOWERCASE_64_HEX")?;
+    let mut required_capabilities = BTreeMap::new();
+    for capability in take_options(arguments, "--capability")? {
+        let (key, value) = capability
+            .split_once('=')
+            .filter(|(key, value)| !key.is_empty() && !value.is_empty())
+            .ok_or("--capability must be KEY=VALUE")?;
+        if required_capabilities
+            .insert(key.to_owned(), value.to_owned())
+            .is_some()
+        {
+            return Err(format!("duplicate capability key {key}"));
+        }
+    }
+    if arguments.len() != 1 {
+        return Err(usage());
+    }
+    let mut body = json!({
+        "attempt_id": attempt_id,
+        "idempotency_key": idempotency_key,
+        "image": {"reference": reference, "digest": digest},
+        "required_capabilities": required_capabilities,
+    });
+    if let Some(workspace_root) = workspace_root {
+        let workspace_root =
+            WorkspaceRoot::parse(workspace_root).map_err(|error| error.to_string())?;
+        body.as_object_mut()
+            .expect("start request body is an object")
+            .insert(
+                "workspace".into(),
+                json!({"mode": "host_mounted", "host_root": workspace_root.as_str()}),
+            );
+    }
+    Ok((request_id, body))
+}
+
+fn workspace_list_body(arguments: &mut Vec<String>) -> Result<Value, String> {
+    let (session_id, path) = workspace_target(arguments)?;
+    let maximum_entries = take_option(arguments, "--limit")
+        .map(|value| {
+            value
+                .parse::<usize>()
+                .map_err(|_| "--limit must be an integer")
+        })
+        .transpose()?
+        .unwrap_or(100);
+    if arguments.len() != 3 {
+        return Err(usage());
+    }
+    Ok(json!({
+        "session_id": session_id.as_str(),
+        "path": path.as_str(),
+        "maximum_entries": maximum_entries,
+    }))
+}
+
+fn workspace_stat_body(arguments: &[String]) -> Result<Value, String> {
+    let (session_id, path) = workspace_target(arguments)?;
+    if arguments.len() != 3 {
+        return Err(usage());
+    }
+    Ok(json!({"session_id": session_id.as_str(), "path": path.as_str()}))
+}
+
+fn workspace_read_body(arguments: &mut Vec<String>) -> Result<Value, String> {
+    let (session_id, path) = workspace_target(arguments)?;
+    let offset = take_option(arguments, "--offset")
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| "--offset must be an unsigned integer")
+        })
+        .transpose()?
+        .unwrap_or(0);
+    let byte_limit = take_option(arguments, "--byte-limit")
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| "--byte-limit must be an unsigned integer")
+        })
+        .transpose()?
+        .unwrap_or(64 * 1024);
+    if arguments.len() != 3 {
+        return Err(usage());
+    }
+    Ok(json!({
+        "session_id": session_id.as_str(),
+        "path": path.as_str(),
+        "offset": offset,
+        "byte_limit": byte_limit,
+    }))
+}
+
+fn workspace_target(arguments: &[String]) -> Result<(SessionId, WorkspacePath), String> {
+    if arguments.len() < 3 {
+        return Err(usage());
+    }
+    let session_id = SessionId::parse(arguments[1].clone()).map_err(|error| error.to_string())?;
+    let path = WorkspacePath::parse(arguments[2].clone()).map_err(|error| error.to_string())?;
+    Ok((session_id, path))
+}
+
+fn take_options(arguments: &mut Vec<String>, option: &str) -> Result<Vec<String>, String> {
+    let mut values = Vec::new();
+    while let Some(index) = arguments.iter().position(|value| value == option) {
+        if index + 1 >= arguments.len() {
+            return Err(format!("missing value for {option}"));
+        }
+        arguments.remove(index);
+        values.push(arguments.remove(index));
+    }
+    Ok(values)
+}
+
 fn usage() -> String {
-    "usage: remuda [--socket PATH] <doctor|ps|lease|stop>; lease requires --image OCI@sha256:…"
-        .into()
+    "usage: remuda [--socket PATH] <hello|doctor|ps|inspect|start|stop|workspace-list|workspace-stat|workspace-read|lease>; start requires --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX with optional --workspace-root ABSOLUTE_PATH and repeated --capability KEY=VALUE; workspace operations require SESSION_ID RELATIVE_PATH".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_body_preserves_immutable_fields_and_repeated_capabilities() {
+        let mut arguments = vec![
+            "start".into(),
+            "--attempt-id".into(),
+            "att-cli".into(),
+            "--idempotency-key".into(),
+            "idem-cli".into(),
+            "--image".into(),
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            "--capability".into(),
+            "os=darwin".into(),
+            "--capability".into(),
+            "xcode=16.4".into(),
+        ];
+
+        let (request_id, body) = start_body(&mut arguments).expect("valid start body");
+
+        assert_eq!(request_id, "cli-start");
+        assert_eq!(body["attempt_id"], "att-cli");
+        assert_eq!(body["idempotency_key"], "idem-cli");
+        assert_eq!(body["image"]["reference"], "ghcr.io/example/macos");
+        assert_eq!(
+            body["image"]["digest"],
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        assert_eq!(body["required_capabilities"]["os"], "darwin");
+        assert_eq!(body["required_capabilities"]["xcode"], "16.4");
+    }
+
+    #[test]
+    fn start_body_rejects_duplicate_capability_keys() {
+        let mut arguments = vec![
+            "start".into(),
+            "--attempt-id".into(),
+            "att-cli".into(),
+            "--idempotency-key".into(),
+            "idem-cli".into(),
+            "--image".into(),
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            "--capability".into(),
+            "os=darwin".into(),
+            "--capability".into(),
+            "os=linux".into(),
+        ];
+
+        assert_eq!(
+            start_body(&mut arguments),
+            Err("duplicate capability key os".into())
+        );
+    }
+
+    #[test]
+    fn start_body_includes_an_explicit_host_mounted_workspace_only_when_requested() {
+        let mut arguments = vec![
+            "start".into(),
+            "--attempt-id".into(),
+            "att-cli-workspace".into(),
+            "--idempotency-key".into(),
+            "idem-cli-workspace".into(),
+            "--image".into(),
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            "--workspace-root".into(),
+            "/private/workspace".into(),
+        ];
+
+        let (_, body) = start_body(&mut arguments).expect("valid workspace start body");
+
+        assert_eq!(body["workspace"]["mode"], "host_mounted");
+        assert_eq!(body["workspace"]["host_root"], "/private/workspace");
+    }
+
+    #[test]
+    fn workspace_read_body_rejects_traversal_before_the_wire() {
+        let mut arguments = vec![
+            "workspace-read".into(),
+            "ses_cli_workspace_0001".into(),
+            "../outside".into(),
+        ];
+
+        assert_eq!(
+            workspace_read_body(&mut arguments),
+            Err("invalid relative workspace path".into())
+        );
+    }
 }
