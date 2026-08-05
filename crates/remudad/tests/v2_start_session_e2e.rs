@@ -18,6 +18,12 @@ fn start_session(request_id: &str, attempt_id: &str, idempotency_key: &str) -> V
     ))
 }
 
+fn stop_session(request_id: &str, session_id: &str) -> Vec<u8> {
+    frame(&format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"{request_id}","operation":"StopSession","body":{{"session_id":"{session_id}"}}}}"#
+    ))
+}
+
 fn start_session_with_workspace(
     request_id: &str,
     attempt_id: &str,
@@ -69,6 +75,24 @@ fn same_idempotency_key_returns_the_original_attempt_without_new_session() {
     let sessions = daemon.call_v1("PS\n").expect("inspect sessions");
     assert_eq!(sessions.matches("OK\tSESSION").count(), 1);
     assert!(sessions.contains(&first_id));
+
+    let stopped = daemon
+        .call_v2_after_hello(&stop_session("req-capacity-stop", &first_id))
+        .expect("StopSession response");
+    let stopped = String::from_utf8(stopped).expect("StopSession response JSON");
+    assert!(stopped.contains(r#""ok":true"#));
+    assert!(stopped.contains(r#""phase":"destroyed""#));
+
+    let reused = daemon
+        .call_v2_after_hello(&start_session(
+            "req-capacity-reused",
+            "att-capacity-reused",
+            "idem-capacity-reused",
+        ))
+        .expect("reused-capacity StartSession response");
+    let reused = String::from_utf8(reused).expect("reused-capacity response JSON");
+    assert!(reused.contains(r#""ok":true"#));
+    assert_ne!(session_id(&reused), first_id);
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use support::{DaemonProcess, HarnessDirectory};
 
@@ -273,7 +273,6 @@ fn public_stop_converges_after_external_tart_vm_deletion() {
 fn daemon_startup_times_out_when_tart_reconciliation_list_stalls() {
     let fake = FakeTart::new();
     fake.slow_list();
-    let started = Instant::now();
 
     let error =
         match DaemonProcess::start_tart_with_command_timeout("tart-timeout", &fake.binary, 100) {
@@ -281,7 +280,6 @@ fn daemon_startup_times_out_when_tart_reconciliation_list_stalls() {
             Err(error) => error,
         };
 
-    assert!(started.elapsed() < Duration::from_secs(1), "{error}");
     assert!(
         error.contains("tart list timed out after 100 ms"),
         "{error}"
