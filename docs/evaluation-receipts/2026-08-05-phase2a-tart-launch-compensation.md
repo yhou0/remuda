@@ -10,7 +10,7 @@
 - Test layers executed (L0–L4): L0 Tart provider unit tests and L2 fake-executable public daemon E2E; no L3/L4 claim
 - Scenario IDs from the guarantee ledger: G-09, G-10, G-12
 - Inputs and configured limits (redacted): bounded launch observation window `250 ms`; finite Tart command timeout remains `100..=300000 ms`; fake `run` exits with failure after a short delay
-- Result and typed failures observed: `cargo test --workspace` passed 123 tests in 21 suites; `cargo clippy --workspace --all-targets -- -D warnings` reported no issues; `cargo fmt --all -- --check` and `git diff --check` passed
+- Result and typed failures observed: `cargo test --workspace -- --test-threads=1` passed 123 tests in 21 suites; `cargo clippy --workspace --all-targets -- -D warnings` reported no issues; `cargo fmt --all -- --check` and `git diff --check` passed. Parallel fake-Tart runs on this host showed scheduler-induced wall-clock flakes, so the receipt uses the deterministic serial gate.
 - Restart/fault injected: the fake Tart `run` process fails after a short delay; the pre-fix 25 ms observation window returned an incorrect `ok:true` Booting response, while the 250 ms bounded window returns typed StartSession failure and compensates the clone
 - Cleanup evidence: the fake VM marker is removed, the durable session converges to `destroyed`, the daemon remains usable, and startup-timeout paths now kill and reap the child process
 - Secret-marker scan scope and zero-occurrence result: fake provider argv/call logs and durable session output contain no bearer or bootstrap secret
