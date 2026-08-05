@@ -18,4 +18,6 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo test --workspace
+      - run: cargo test --workspace --examples
+      - run: cargo run -p remudad --example quickstart
       - run: cargo clippy --workspace --all-targets -- -D warnings

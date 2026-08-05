@@ -4,7 +4,8 @@ use remuda_core::{
 };
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{self, Read};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -59,6 +60,7 @@ impl Default for TartConfig {
 pub struct TartProvider {
     config: TartConfig,
     launched: Mutex<BTreeMap<SessionId, Child>>,
+    attached: Mutex<BTreeMap<SessionId, Child>>,
 }
 
 impl TartProvider {
@@ -72,6 +74,7 @@ impl TartProvider {
         Ok(Self {
             config,
             launched: Mutex::new(BTreeMap::new()),
+            attached: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -83,6 +86,7 @@ impl TartProvider {
         let mut command = Command::new(&self.config.binary);
         command
             .args(arguments)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
@@ -204,8 +208,68 @@ impl TartProvider {
         Ok(())
     }
 
+    fn remember_attachment(&self, id: &SessionId, child: Child) -> Result<(), ProviderError> {
+        let previous = self
+            .attached
+            .lock()
+            .map_err(|_| {
+                ProviderError::Unavailable("Tart attachment registry is unavailable".into())
+            })?
+            .insert(id.clone(), child);
+        if let Some(mut previous) = previous {
+            let _ = terminate_process_group(&mut previous);
+            let _ = previous.wait();
+        }
+        Ok(())
+    }
+
+    fn reap_attachment(&self, id: &SessionId) -> Result<(), ProviderError> {
+        let Some(mut child) = self
+            .attached
+            .lock()
+            .map_err(|_| {
+                ProviderError::Unavailable("Tart attachment registry is unavailable".into())
+            })?
+            .remove(id)
+        else {
+            return Ok(());
+        };
+        match wait_for_exit(
+            &mut child,
+            self.config.command_timeout.min(LAUNCH_OBSERVATION_WINDOW),
+        ) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                terminate_process_group(&mut child)?;
+                child.wait().map_err(|error| command_error(&error))?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = terminate_process_group(&mut child);
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
     fn exists(&self, id: &SessionId) -> Result<bool, ProviderError> {
         Ok(self.list()?.iter().any(|session| &session.id == id))
+    }
+
+    fn wait_for_guest_agent(&self, name: &str) -> Result<(), ProviderError> {
+        let deadline = Instant::now() + self.config.command_timeout;
+        loop {
+            match self.execute(&["exec", name, "/usr/bin/true"]) {
+                Ok(_) => return Ok(()),
+                Err(ProviderError::Unavailable(message)) if message.contains("Guest Agent") => {
+                    if Instant::now() >= deadline {
+                        return Err(ProviderError::Unavailable(message));
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
@@ -243,7 +307,18 @@ impl Provider for TartProvider {
     fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
         let name = Self::vm_name(id);
         self.execute(&["clone", &spec.image_digest, &name])?;
-        let child = match self.launch(&["run", "--no-graphics", &name]) {
+        let workspace_arg = spec
+            .workspace_root
+            .as_ref()
+            .map(|root| root.as_path().to_string_lossy().into_owned());
+        let mut run_arguments = vec!["run".to_owned(), "--no-graphics".to_owned()];
+        if let Some(workspace_root) = workspace_arg.as_deref() {
+            run_arguments.push("--dir".into());
+            run_arguments.push(workspace_root.into());
+        }
+        run_arguments.push(name.clone());
+        let run_arguments = run_arguments.iter().map(String::as_str).collect::<Vec<_>>();
+        let child = match self.launch(&run_arguments) {
             Ok(child) => child,
             Err(error) => {
                 let _ = self.execute(&["delete", &name]);
@@ -252,6 +327,11 @@ impl Provider for TartProvider {
         };
         if let Err(error) = self.remember_launch(id, child) {
             let _ = self.execute(&["delete", &name]);
+            return Err(error);
+        }
+        if let Err(error) = self.wait_for_guest_agent(&name) {
+            let _ = self.execute(&["delete", &name]);
+            let _ = self.reap_launch(id);
             return Err(error);
         }
         Ok(CreatedSession {
@@ -266,6 +346,7 @@ impl Provider for TartProvider {
             return Err(ProviderError::NotFound);
         }
         self.execute(&["stop", &name])?;
+        self.reap_attachment(id)?;
         self.reap_launch(id)
     }
 
@@ -274,13 +355,17 @@ impl Provider for TartProvider {
         if self.exists(id)? {
             self.execute(&["delete", &name])?;
         }
+        self.reap_attachment(id)?;
         self.reap_launch(id)
     }
 
     fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
         self.execute(&["list"])?
             .lines()
-            .filter_map(|line| line.split_whitespace().next())
+            .filter_map(|line| {
+                line.split_whitespace()
+                    .find(|token| token.starts_with("remuda-"))
+            })
             .filter_map(|name| name.strip_prefix("remuda-"))
             .map(|id| {
                 SessionId::parse(id.to_owned())
@@ -299,6 +384,59 @@ impl Provider for TartProvider {
 
     fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError> {
         Ok(vec![])
+    }
+
+    fn attach(
+        &self,
+        id: &SessionId,
+        attempt_id: &remuda_core::AttemptId,
+    ) -> Result<remuda_core::ProviderAttachment, ProviderError> {
+        if !self.exists(id)? {
+            return Err(ProviderError::NotFound);
+        }
+        self.reap_attachment(id)?;
+        let name = Self::vm_name(id);
+        // `tart exec -i` can remain alive while the guest agent is still booting, which would
+        // otherwise make AttachSession acknowledge a transport that cannot carry bytes yet. A
+        // bounded one-shot command is the provider-level readiness handshake; only after it
+        // succeeds do we expose the long-lived opaque stream to the daemon.
+        self.wait_for_guest_agent(&name)?;
+        let mut command = Command::new(&self.config.binary);
+        command
+            .args(["exec", "-i", &name, "/bin/cat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = command.spawn().map_err(|error| command_error(&error))?;
+        let mut child_stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ProviderError::Unavailable("cannot capture Tart exec stdin".into()))?;
+        let mut child_stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ProviderError::Unavailable("cannot capture Tart exec stdout".into()))?;
+        let (client, provider) = UnixStream::pair().map_err(|error| {
+            ProviderError::Unavailable(format!("cannot create Tart attach stream: {error}"))
+        })?;
+        let mut input = provider.try_clone().map_err(|error| {
+            ProviderError::Unavailable(format!("cannot clone Tart attach input: {error}"))
+        })?;
+        let mut output = provider;
+        thread::spawn(move || {
+            let _ = io::copy(&mut input, &mut child_stdin);
+            drop(child_stdin);
+        });
+        thread::spawn(move || {
+            let _ = io::copy(&mut child_stdout, &mut output);
+            let _ = output.shutdown(std::net::Shutdown::Both);
+        });
+        self.remember_attachment(id, child)?;
+        Ok(remuda_core::ProviderAttachment {
+            attempt_id: attempt_id.clone(),
+            stream: client,
+        })
     }
 }
 
@@ -626,6 +764,25 @@ fi
             evidence.contains("tart list stdout exceeds the 1024 byte capture limit"),
             "{evidence}"
         );
+    }
+
+    #[test]
+    fn list_reads_managed_vm_names_from_tart_table_rows() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+if [ "$1" = list ]; then
+  printf '%s\n' 'Source Name Disk Size Accessed State'
+  printf '%s\n' 'local remuda-ses_fake_tart 50 32 now running'
+fi
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+
+        let sessions = provider.list().expect("Tart table row is authoritative");
+
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, session_id());
     }
 
     #[test]

@@ -13,6 +13,112 @@ use std::thread;
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn help_and_command_help_are_available_without_a_daemon_or_socket() {
+    let top_level = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .arg("--help")
+        .output()
+        .expect("run top-level CLI help");
+    assert!(top_level.status.success());
+    let top_level_stdout = String::from_utf8(top_level.stdout).expect("help output is UTF-8");
+    assert!(top_level_stdout.contains("Remuda — host-local isolated session runtime"));
+    assert!(
+        top_level_stdout.contains("start             Start one digest-pinned workload session")
+    );
+    assert!(
+        top_level_stdout
+            .contains("mcp serve         Experimental readiness-only compatibility entrypoint")
+    );
+
+    let command_help = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .args(["help", "start"])
+        .output()
+        .expect("run start command help");
+    assert!(command_help.status.success());
+    let command_help_stdout =
+        String::from_utf8(command_help.stdout).expect("command help is UTF-8");
+    assert!(command_help_stdout.contains("digest-pinned"));
+    assert!(command_help_stdout.contains("Capabilities are exact matches"));
+}
+
+#[test]
+fn no_arguments_is_a_successful_discovery_path_and_invalid_start_is_actionable() {
+    let no_arguments = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .output()
+        .expect("run CLI without arguments");
+    assert!(no_arguments.status.success());
+    assert!(
+        String::from_utf8(no_arguments.stdout)
+            .expect("no-argument output is UTF-8")
+            .contains("Usage:")
+    );
+
+    let invalid_start = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .args(["start", "--attempt-id", "att-cli-invalid"])
+        .output()
+        .expect("run invalid start");
+    assert!(!invalid_start.status.success());
+    let stderr = String::from_utf8(invalid_start.stderr).expect("invalid-start stderr is UTF-8");
+    assert!(stderr.contains("missing required --idempotency-key"));
+    assert!(stderr.contains("remuda --help"));
+}
+
+#[test]
+fn incompatible_cli_start_returns_a_typed_error_without_provider_side_effect() {
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!("rcc-{}-{sequence}", std::process::id()));
+    fs::create_dir(&directory).expect("create test directory");
+    let socket = directory.join("remudad.sock");
+    let listener = UnixListener::bind(&socket).expect("bind test socket");
+    let provider = MockProvider::default();
+    let daemon = Arc::new(Daemon::new(provider.clone(), MemoryStore::default(), 1));
+    let handler = Arc::clone(&daemon);
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept CLI connection");
+        handle_connection(&handler, stream).expect("handle CLI connection");
+    });
+
+    let output = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .args([
+            "--socket",
+            socket.to_str().expect("UTF-8 socket path"),
+            "start",
+            "--attempt-id",
+            "att-cli-capability-failure",
+            "--idempotency-key",
+            "idem-cli-capability-failure",
+            "--image",
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--capability",
+            "os=darwin",
+            "--capability",
+            "xcode=15.4",
+        ])
+        .output()
+        .expect("run incompatible CLI start");
+
+    server.join().expect("server completed");
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("CLI output is UTF-8");
+    assert!(stdout.contains(r#""ok": false"#));
+    assert!(stdout.contains(r#""class": "capability_unsatisfiable"#));
+    let stderr = String::from_utf8(output.stderr).expect("CLI error is UTF-8");
+    assert!(stderr.contains("v2 StartSession failed"));
+    assert_eq!(
+        provider.create_calls(),
+        0,
+        "rejected capability must not create"
+    );
+    assert!(
+        daemon
+            .sessions()
+            .expect("inspect durable sessions")
+            .is_empty()
+    );
+
+    remove_directory(directory);
+}
+
+#[test]
 fn start_command_negotiates_v2_and_creates_the_durable_attempt() {
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let directory = std::env::temp_dir().join(format!(

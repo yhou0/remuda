@@ -1,6 +1,7 @@
 # Remuda product scope and implementation roadmap
 
-Status: active implementation checkpoint; v0.2 boundary remains proposed  
+Status: active implementation checkpoint and product-readiness challenge; v0.2 boundary remains proposed
+
 Date: 2026-08-05  
 Scope: a small, host-local execution daemon for starting, attaching to, inspecting, and reliably cleaning up one isolated workload session.
 
@@ -8,22 +9,219 @@ Scope: a small, host-local execution daemon for starting, attaching to, inspecti
 
 - Phase 1 Mock control-plane, v2 Hello-first protocol, durable `sessions.v5` migration,
   reconnecting `AttachSession`, workspace authority, and the redacted Mock bootstrap seam are
-  implemented and green at the public daemon boundary: 123 tests pass across the workspace, including
+  implemented and green at the public daemon boundary: 132 tests pass across the workspace, including
   the public single-slot `capacity_busy` admission and Stop→reuse E2E, the short-lived Tart `run`
   failure compensation E2E, the explicit long-silence attach policy test, and a real `remuda attach`
   CLI subprocess E2E. The thin `remuda attach` command now exposes the authenticated raw stream
   without interpreting workload protocol bytes.
-- Phase 2A Tart command-boundary tests and a fixed-digest physical preflight are recorded. A
-  public Tart `StartSession` currently converges safely when the first clone exceeds the finite
-  command limit, but a successful capacity-one workload/attach canary remains storage- and
-  timeout-policy-gated; no VM or OCI cache is retained after the preflight.
+- Phase 2A now has a successful narrow physical Tart receipt: a digest-pinned VM cloned and booted,
+  guest-agent readiness was verified, opaque attach/reconnect carried bytes, the host-mounted
+  workspace was read, and `StopSession` reclaimed the VM. The same run found and fixed two real
+  provider defects: Tart table-row parsing and early attach acknowledgement before guest-agent
+  readiness. A declared workload, bootstrap, capacity-one reuse, and restart matrix remain open.
 - The fetched upstream Symphony baseline is recorded in the consumer compatibility profile. The
   production Attach bridge now has no implicit idle cutoff; an operator can opt into a bounded
   transport timeout, while Symphony retains turn/stall and retry authority.
-- Immediate next slice: obtain the dedicated physical guest fixture/host capacity for Phase 2B
-  readiness, workload attach, workspace mount, and bootstrap delivery. The Symphony connector is
-  later work and must first pass response-loss/restart, capacity wait/no-fallback, terminal cleanup,
-  and post-side-effect new-attempt tests through the public API.
+- The first Milestone A usability slice is now implemented: no-argument and `--help` invocations
+  show a command map, `help COMMAND` gives focused usage, and the help text explicitly labels the
+  legacy lease and readiness-only MCP entrypoint. The plan's equally simple example-wrapper option
+  is now met by `remudad --example quickstart`; a CLI-integrated `remuda demo` and clean-checkout
+  onboarding receipt remain optional follow-ups. The public-boundary quickstart covers generated
+  identity, UDS Hello, start, attach/reconnect, workspace list/read, stop, and temporary state
+  cleanup without Tart. The supported surface and explicit blockers are summarized in
+  [docs/limitations.md](limitations.md).
+- Immediate next slice: turn the physical transport canary into a reproducible guest-image contract
+  with one declared workload, exact workload readiness, guest-side bootstrap, and a workspace
+  result written by that workload. Do not add another broad protocol surface before capacity-one
+  reuse and restart reconciliation are green on the same physical path. In parallel, keep the Mock
+  path as a ten-minute, copy-paste onboarding experience so contributors can learn and test the
+  lifecycle without owning Apple hardware. The Symphony connector remains later work and must
+  first pass response-loss/restart, capacity wait/no-fallback, terminal cleanup, and post-side-
+  effect new-attempt tests through the public API.
+
+## Product-readiness challenge
+
+The current work demonstrates unusually careful lifecycle and failure reasoning, but it is still
+optimized for proving an implementation rather than helping a new user accomplish a job. Remuda
+should describe itself as a **runtime kernel prototype** until a real Tart workload completes the
+published lifecycle. Test count, protocol breadth, and design-document depth are valuable evidence;
+none of them is a substitute for first-use success.
+
+### What the repository currently makes difficult
+
+| Observed reality | Why it limits an open-source project | Decision |
+|---|---|---|
+| The quickstart builds two binaries with `cargo run` and requires users to coordinate terminals, a socket, a long digest, attempt identity, idempotency identity, capabilities, and token handling. | The first success teaches internal protocol fields before it demonstrates user value. | Add one guided local demo command and a short manual equivalent; generate safe local identifiers and fixtures where they are not the lesson. |
+| The Mock provider proves lifecycle behavior but does not run the declared workload; the physical Tart canary now proves transport and workspace reads but still uses `/bin/cat` rather than a declared workload. | The project has a truthful control-plane canary, but not yet a useful task result for a newcomer. | Keep Mock explicitly labeled as a simulator and make a guest-image workload plus workspace write the next product gate. |
+| Installation, service management, upgrade, uninstall, troubleshooting, and release artifacts are deferred to the final phase. | These concerns will expose configuration and state-ownership problems too late. | Introduce an installable developer preview and service lifecycle tests before finishing the long-tail fault matrix. |
+| The name and README lead with a "worker fleet", but v0.2 deliberately owns one host and no scheduling. | Users may arrive expecting host selection, pooling, or a control plane and leave disappointed. | Lead with "reliable host-local session runtime"; describe a fleet as the composition enabled by callers, not a current built-in feature. |
+| Progress is summarized primarily by test totals and protocol cases. | A rising test count can conceal that no external user outcome has become possible. | Track release gates by user journeys, elapsed onboarding time, cleanup evidence, and independently repeatable receipts. |
+| The physical validation path depends on scarce disk, a large image, and a timeout-policy decision on one host. | The central product claim has a single-person, single-machine bottleneck. | Publish a minimal image contract, required free-space budget, cache policy, canary-host checklist, and repeatable tagged L3 command. |
+| The CLI returns dense JSON and a one-line usage error, and `mcp serve` is only a readiness stub. | Discovery and recovery require reading source or design documents; the placeholder may also be mistaken for an integration. | Add structured help, actionable errors, human and JSON output modes, and keep MCP experimental and unadvertised until it executes a real lifecycle. |
+
+### Product principles for the remaining work
+
+1. **Optimize time to first trustworthy result.** A new contributor on a clean Mac should reach a
+   successful Mock lifecycle in ten minutes and understand exactly what it did not prove.
+2. **Complete one narrow vertical slice before widening the contract.** The first physical slice is
+   one workload, one attach stream, one workspace result, and deterministic cleanup.
+3. **Make safe behavior the easy behavior.** Defaults, generated local identities, redacted output,
+   preflight checks, and cleanup commands should remove avoidable ceremony without weakening the
+   protocol contract.
+4. **Separate audience paths.** A curious evaluator needs a demo; an operator needs installation and
+   recovery; an integrator needs a stable machine-readable contract; a contributor needs fixtures
+   that do not require Tart.
+5. **Keep claims executable.** Every README capability must link to a command, public test, or current
+   receipt. Planned and simulated behavior must be visually distinct from physical evidence.
+6. **Prefer boring operations.** One documented state directory, one configuration format, one
+   service definition, explicit logs, and an idempotent uninstall/cleanup story matter more than a
+   second provider or control plane.
+
+## Outcome-oriented plan from this checkpoint
+
+This sequence changes priority, not the safety bar. The guarantee ledger remains authoritative, and
+no Mock result closes an L3 or L4 requirement. Each milestone ends in something an external person
+can repeat, rather than only an internal module being complete.
+
+The existing numbered phases below remain the engineering evidence decomposition. They are no
+longer a strictly chronological product sequence: Milestone A pulls contributor experience out of
+Phase 4, Milestone B closes the narrow Phase 2A/2B vertical slice, Milestone C brings operational
+packaging forward, Milestone D performs Phase 3, and Milestone E closes the remaining Phase 2C and
+Phase 4 release gates. This avoids postponing all usability feedback until after the architecture is
+expensive to change.
+
+### Milestone A — Honest, ten-minute evaluation path
+
+Goal: a Rust developer with no Tart installation can understand the value and exercise the durable
+lifecycle without reading protocol documents first.
+
+Deliverables:
+
+1. Add `remuda --help`, per-command help, shell-friendly errors, and stable `--output human|json`.
+2. Add a guided `remuda demo` (or an equally simple example wrapper) that starts an isolated temporary
+   Mock daemon, exercises start/inspect/reconnect/workspace/stop, prints what was simulated, and
+   removes its own temporary state.
+3. Split the README into a two-minute product explanation, a ten-minute Mock path, and a clearly gated
+   Tart operator path. Include expected output and a "what this proves" block for each.
+4. Add a current limitations page and use it as the source for release notes and issue templates.
+5. Record a clean-checkout onboarding receipt from a second local user or an automated pristine
+   environment.
+
+Acceptance gates:
+
+- The Mock journey requires no hand-authored digest, session ID, token file, or second terminal.
+- A failure names the failed phase, one likely cause, and the next diagnostic command.
+- The demo leaves no daemon, socket, state directory, or capacity record behind.
+- Documentation never implies that Mock executed a VM workload.
+
+### Milestone B — Smallest useful physical Tart slice
+
+Goal: prove the product thesis before expanding janitor, scheduler, provider, MCP, or control-plane
+scope.
+
+Deliverables:
+
+1. Define and publish a minimal versioned guest-image contract containing readiness, one workload
+   launcher, attach transport, bootstrap target, and host-mounted workspace expectations.
+2. Make `doctor` validate Tart version, architecture, image availability, free-space headroom,
+   configured capacity, state/socket permissions, and the workload transport without changing state.
+3. Implement one declared workload through physical guest readiness and exact identity acknowledgement.
+4. Complete attach, disconnect/reconnect, host-to-guest and guest-to-host workspace visibility, and
+   stop/delete with capacity-one reuse.
+5. Provide a tiny echo or JSON-RPC fixture whose successful result is visible in the authoritative
+   workspace and whose failure modes are deterministic.
+
+Acceptance gates:
+
+- A clean supported Mac follows public documentation from install to result and cleanup.
+- Two consecutive runs on the same release candidate leave zero VM, child process, secret marker,
+  socket, or occupied capacity slot.
+- Wrong identity, early workload exit, and client disconnect produce typed outcomes without a false
+  ready state.
+- The L3 receipt records image digest, Tart version, free-space budget, elapsed startup time, and
+  workspace-preservation evidence.
+
+### Milestone C — Operator-grade preview
+
+Goal: make repeated use safe without requiring repository knowledge.
+
+Deliverables:
+
+1. Publish versioned binaries plus checksums and a macOS `launchd` service template; keep source builds
+   supported but no longer mandatory for evaluation.
+2. Add one documented configuration file with `check-config`, explicit precedence, safe defaults, and
+   redacted effective-configuration output.
+3. Add `status`, `logs` guidance, drain, and explicit orphan inspection/cleanup. Destructive cleanup
+   must show exact targets and support a dry run.
+4. Test install, restart, upgrade, rollback, and uninstall while preserving or intentionally migrating
+   durable state.
+5. Publish a troubleshooting decision tree based on typed failures and `doctor` evidence.
+
+Acceptance gates:
+
+- An operator can identify provider, state, capacity, and cleanup health without opening the state
+  file or reading source.
+- Upgrade and rollback are rehearsed against the previous preview artifact.
+- Uninstall explains what remains, removes only Remuda-owned resources, and is idempotent.
+
+### Milestone D — Integrator contract and real consumer
+
+Goal: prove that Remuda removes reliability work for a caller instead of moving complexity into an
+undocumented adapter.
+
+Deliverables:
+
+1. Publish generated protocol examples, compatibility rules, typed failure guidance, and a small Rust
+   client library only if the CLI/JSON boundary proves insufficient.
+2. Build the thin Symphony adapter outside the daemon authority boundary.
+3. Exercise response loss, caller restart, reattach, capacity wait, cancellation, terminal cleanup
+   ordering, and new-attempt failover after side effects.
+4. Run one real long-lived agent canary twice from the public consumer boundary.
+
+Acceptance gates:
+
+- The adapter contains no hidden host fallback, duplicate retry owner, or workspace deletion shortcut.
+- A caller restart recovers or explicitly stops the existing immutable attempt before dispatching
+  another.
+- An integrator can distinguish author error, unsatisfied capability, busy capacity, transient
+  infrastructure, and terminal workload failure without parsing log text.
+
+### Milestone E — v0.2 open-source release candidate
+
+Goal: earn a stable preview label through independent repeatability and maintainability.
+
+Deliverables:
+
+1. Close the remaining guarantee-ledger and fault-injection rows required by the completed vertical
+   slice, including bootstrap secrecy, reconciliation, janitor, disk admission, and workspace
+   preservation.
+2. Run security review, dependency/license audit, malformed-input tests, seeded-secret scans, and the
+   full L0–L4 release matrix.
+3. Add issue and pull-request templates, support boundaries, compatibility policy, changelog, release
+   process, and at least three `good first issue` tasks backed by Mock fixtures.
+4. Ask an external evaluator to complete install, Mock demo, physical quickstart where hardware is
+   available, failure diagnosis, and uninstall using only public artifacts.
+
+Acceptance gates:
+
+- Zero README claims depend only on an unexecuted plan.
+- All required physical tests link to current receipts; no ignored test silently counts as green.
+- Median clean-machine Mock onboarding is at most ten minutes, and the documented physical path is at
+  most thirty minutes after the pinned image is locally available.
+- The release has a named maintainer response policy and a documented compatibility window.
+
+### Explicit deferrals until Milestone E is green
+
+- a second production provider;
+- central host registry, scheduler, or web UI;
+- dynamic provider plugins;
+- arbitrary multi-command exec;
+- general MCP server or broad SDK family;
+- artifact service, workspace synchronization, snapshotting, or checkpointing;
+- performance optimization not tied to measured startup, attach, or cleanup budgets.
+
+These are attractive expansion paths, but each would multiply support and security surface before
+the single-host Tart experience has demonstrated repeatable user value.
 
 ## Executive decision
 
@@ -464,15 +662,14 @@ daemon and v2 UDS boundary. It covers direct argv, bounded stderr, finite-comman
 process-group termination, immediate and short-lived run failure with clone compensation,
 clone-name collision without foreign deletion, external deletion, repeated stop, and reaping of the background
 `tart run` wrapper, and restart reconciliation after external loss without a replacement clone.
-Physical-host evidence now establishes the public UDS `Doctor` path, direct fixed-digest image
-pull, headless boot, inventory visibility, stop, delete, and cleanup of the OCI cache. A real
-public `StartSession` with the production provider also proved that a first remote clone which
-exceeds the configured 300-second limit converges to `Destroyed` without a leaked Tart VM. This
-is deliberately **not** a successful L3 capacity-one result: retaining the 25.3 GiB compressed
-base image leaves this host with only about 14 GiB free, so a second safe clone cannot be made;
-the first remote pull also exceeds the current finite-command limit. Successful provider create,
-capacity reuse, and restart scenarios remain gated on adequate storage or a reviewed timeout
-policy change. See the current physical receipt for exact commands and boundaries.
+The 2026-08-05 L3 receipt now establishes a successful public `StartSession` on a real Mac with a
+fixed digest, guest-agent readiness, headless boot, real inventory parsing, opaque attach,
+disconnect/reconnect, host-mounted workspace read, stop, and VM reclamation. The physical run also
+proved fail-closed behavior when attach is attempted before guest readiness. It is deliberately
+**not** a complete Phase 2 workload result: the provider still bridges `/bin/cat`, does not inject a
+guest bootstrap file, and has not yet passed capacity-one reuse or restart on physical hardware.
+See [the physical vertical-slice receipt](evaluation-receipts/2026-08-05-phase2a-tart-physical-vertical-slice.md)
+for commands, evidence, and exact boundaries.
 
 #### Phase 2B — Workload, attach, physical workspace mount, and bootstrap
 

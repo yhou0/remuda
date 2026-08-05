@@ -17,12 +17,36 @@ fn main() {
 }
 
 fn run(mut arguments: Vec<String>) -> Result<(), String> {
+    if arguments.is_empty() {
+        print_help(None);
+        return Ok(());
+    }
+    if matches!(arguments[0].as_str(), "--help" | "-h") {
+        print_help(None);
+        return Ok(());
+    }
     if arguments
         .first()
         .map(String::as_str)
         .is_some_and(|value| matches!(value, "version" | "--version" | "-V"))
     {
         println!("remuda {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if arguments[0] == "help" {
+        if arguments.len() > 2 {
+            return Err("usage: remuda help [COMMAND]".into());
+        }
+        print_help(arguments.get(1).map(String::as_str));
+        return Ok(());
+    }
+    if arguments[1..]
+        .iter()
+        .any(|argument| matches!(argument.as_str(), "--help" | "-h"))
+    {
+        let command = (!matches!(arguments[0].as_str(), "--socket" | "--help" | "-h"))
+            .then(|| arguments[0].as_str());
+        print_help(command);
         return Ok(());
     }
     if arguments.len() >= 2 && arguments[0] == "mcp" && arguments[1] == "serve" {
@@ -98,7 +122,9 @@ fn take_option(arguments: &mut Vec<String>, option: &str) -> Option<String> {
 }
 
 fn required_option(arguments: &mut Vec<String>, option: &str) -> Result<String, String> {
-    take_option(arguments, option).ok_or_else(|| format!("missing required {option}"))
+    take_option(arguments, option).ok_or_else(|| {
+        format!("missing required {option}; run `remuda --help` or `remuda help COMMAND` for usage")
+    })
 }
 
 fn attach_command(socket: &std::path::Path, arguments: &mut Vec<String>) -> Result<(), String> {
@@ -250,12 +276,105 @@ fn take_options(arguments: &mut Vec<String>, option: &str) -> Result<Vec<String>
 }
 
 fn usage() -> String {
-    "usage: remuda [--socket PATH] <hello|doctor|ps|inspect|start|attach|stop|workspace-list|workspace-stat|workspace-read|lease>; start requires --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX with optional --workspace-root ABSOLUTE_PATH and repeated --capability KEY=VALUE; attach requires SESSION_ID --attempt-id ID --attach-token-file PATH; workspace operations require SESSION_ID RELATIVE_PATH".into()
+    "run `remuda --help` for usage; run `remuda help COMMAND` for command details".into()
 }
+
+fn print_help(command: Option<&str>) {
+    println!("{}", help_text(command));
+}
+
+fn help_text(command: Option<&str>) -> &'static str {
+    match command {
+        None => TOP_LEVEL_HELP,
+        Some("hello") => {
+            "Connect to remudad and negotiate the supported v2 protocol.\n\nUsage: remuda [--socket PATH] hello"
+        }
+        Some("doctor") => {
+            "Show bounded, non-secret readiness checks from remudad.\n\nUsage: remuda [--socket PATH] doctor"
+        }
+        Some("ps" | "inspect") => {
+            "Inspect durable sessions and provider evidence.\n\nUsage: remuda [--socket PATH] ps"
+        }
+        Some("start") => {
+            "Admit one immutable workload session.\n\nUsage: remuda [--socket PATH] start --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX [--workspace-root ABSOLUTE_PATH] [--capability KEY=VALUE]...\n\nThe image must be digest-pinned. Capabilities are exact matches; there is no silent fallback."
+        }
+        Some("attach") => {
+            "Authenticate and bridge opaque workload bytes.\n\nUsage: remuda [--socket PATH] attach SESSION_ID --attempt-id ID --attach-token-file PATH\n\nThe token file is caller-owned and should have owner-only permissions. Remuda does not interpret workload protocol bytes."
+        }
+        Some("stop") => {
+            "Idempotently stop and destroy one session.\n\nUsage: remuda [--socket PATH] stop SESSION_ID"
+        }
+        Some("workspace-list") => {
+            "List entries below a session's declared host workspace.\n\nUsage: remuda [--socket PATH] workspace-list SESSION_ID RELATIVE_PATH [--limit N]"
+        }
+        Some("workspace-stat") => {
+            "Read bounded metadata below a session's declared host workspace.\n\nUsage: remuda [--socket PATH] workspace-stat SESSION_ID RELATIVE_PATH"
+        }
+        Some("workspace-read") => {
+            "Read bounded bytes below a session's declared host workspace.\n\nUsage: remuda [--socket PATH] workspace-read SESSION_ID RELATIVE_PATH [--offset N] [--byte-limit N]"
+        }
+        Some("lease") => {
+            "Use the legacy v1 lease operation. Prefer `start` for the versioned v2 lifecycle.\n\nUsage: remuda [--socket PATH] lease --image DIGEST [--xcode VERSION] [--simulator VERSION] [--causation ID]"
+        }
+        Some("mcp") => {
+            "Experimental readiness-only MCP compatibility entrypoint. It does not execute a Remuda lifecycle yet.\n\nUsage: remuda mcp serve"
+        }
+        Some("help") => "Show help for Remuda or one command.\n\nUsage: remuda help [COMMAND]",
+        Some(_) => "Unknown command. Run `remuda --help` to list supported commands.",
+    }
+}
+
+const TOP_LEVEL_HELP: &str = r"Remuda — host-local isolated session runtime
+
+Usage:
+  remuda [--socket PATH] COMMAND [OPTIONS]
+  remuda help [COMMAND]
+  remuda --version
+
+Commands:
+  hello             Negotiate the daemon protocol and show limits
+  doctor            Check non-secret host/provider readiness
+  start             Start one digest-pinned workload session
+  attach            Attach to a session's opaque workload byte stream
+  ps, inspect       Inspect durable sessions
+  stop              Stop and destroy a session (safe to retry)
+  workspace-list    List the declared host workspace
+  workspace-stat    Stat one workspace entry
+  workspace-read    Read bounded workspace bytes
+  lease             Legacy v1 lease operation
+  mcp serve         Experimental readiness-only compatibility entrypoint
+  help              Show command help
+
+Global options:
+  --socket PATH     Unix socket path (default: .remuda/remudad.sock)
+  -h, --help        Show this help or command-specific help
+  -V, --version     Show the client version
+
+The client is intentionally thin: scheduling, retry policy, workload protocol, and remote
+transport remain with the caller. Start with `remuda help start` and the Mock daemon quickstart
+in the repository README.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_names_the_safe_lifecycle_and_global_options() {
+        assert!(
+            TOP_LEVEL_HELP.contains("start             Start one digest-pinned workload session")
+        );
+        assert!(
+            TOP_LEVEL_HELP.contains("stop              Stop and destroy a session (safe to retry)")
+        );
+        assert!(TOP_LEVEL_HELP.contains("--socket PATH"));
+    }
+
+    #[test]
+    fn command_help_explains_the_boundary_without_overclaiming_mcp() {
+        assert!(help_text(Some("start")).contains("digest-pinned"));
+        assert!(help_text(Some("attach")).contains("does not interpret workload protocol bytes"));
+        assert!(help_text(Some("mcp")).contains("does not execute a Remuda lifecycle yet"));
+    }
 
     #[test]
     fn start_body_preserves_immutable_fields_and_repeated_capabilities() {

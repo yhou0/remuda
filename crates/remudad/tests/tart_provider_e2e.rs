@@ -3,12 +3,14 @@
 mod support;
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use support::{DaemonProcess, HarnessDirectory};
+use serde_json::json;
+use support::{DaemonProcess, HarnessDirectory, read_v2_frame, write_v2_frame};
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -37,6 +39,7 @@ case "$1" in
   list) if [ -f "$0.bad_list" ]; then printf '%s\n' remuda-not-a-valid-session-id; exit 0; fi; if [ -f "$0.slow_list" ]; then sleep 2; fi; if [ -f "$0.vm" ]; then cat "$0.vm"; fi ;;
   stop) exit 0 ;;
   delete) rm -f "$0.vm" ;;
+  exec) if [ -f "$0.fail_exec" ]; then printf 'Guest Agent unavailable' >&2; exit 18; fi; cat ;;
   *) exit 0 ;;
 esac
 "#,
@@ -79,6 +82,11 @@ esac
             .expect("mark short-lived Tart run failure");
     }
 
+    fn fail_guest_agent(&self) {
+        fs::write(format!("{}.fail_exec", self.binary.display()), [])
+            .expect("mark Tart Guest Agent unavailable");
+    }
+
     fn vm_exists(&self) -> bool {
         PathBuf::from(format!("{}.vm", self.binary.display())).exists()
     }
@@ -109,6 +117,25 @@ fn start_session() -> Vec<u8> {
     )
 }
 
+fn start_session_with_workspace(root: &str) -> Vec<u8> {
+    let request = json!({
+        "protocol": {"major": 2, "minor": 0},
+        "request_id": "req-tart-workspace-start",
+        "operation": "StartSession",
+        "body": {
+            "attempt_id": "att-tart-workspace",
+            "idempotency_key": "idem-tart-workspace",
+            "image": {
+                "reference": "ghcr.io/example/macos",
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "required_capabilities": {"os": "darwin", "xcode": "16.4", "simulator": "ios-18"},
+            "workspace": {"mode": "host_mounted", "host_root": root}
+        }
+    });
+    frame(&serde_json::to_string(&request).expect("encode Tart workspace request"))
+}
+
 fn stop_session(session_id: &str) -> Vec<u8> {
     frame(&format!(
         r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"req-tart-stop","operation":"StopSession","body":{{"session_id":"{session_id}"}}}}"#
@@ -121,6 +148,34 @@ fn session_id(response: &str) -> &str {
         .nth(1)
         .and_then(|tail| tail.split('"').next())
         .expect("StartSession response contains a session ID")
+}
+
+fn attach_request(id: &str, attempt_id: &str, attach_token: &str) -> String {
+    format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"req-tart-attach","operation":"AttachSession","body":{{"session_id":"{id}","attempt_id":"{attempt_id}","attach_token":"{attach_token}"}}}}"#
+    )
+}
+
+fn write_attach_frame(stream: &mut std::os::unix::net::UnixStream, bytes: &[u8]) {
+    let length = u32::try_from(bytes.len()).expect("attach payload fits in u32");
+    stream
+        .write_all(&length.to_be_bytes())
+        .and_then(|()| stream.write_all(bytes))
+        .expect("write Tart attach frame");
+}
+
+fn read_attach_frame(stream: &mut std::os::unix::net::UnixStream) -> Vec<u8> {
+    use std::io::Read;
+    let mut prefix = [0_u8; 4];
+    stream
+        .read_exact(&mut prefix)
+        .expect("read Tart attach length");
+    let length = u32::from_be_bytes(prefix) as usize;
+    let mut payload = vec![0_u8; length];
+    stream
+        .read_exact(&mut payload)
+        .expect("read Tart attach body");
+    payload
 }
 
 #[test]
@@ -158,6 +213,81 @@ fn public_daemon_path_uses_safe_tart_argv_and_reclaims_the_backing_process() {
     assert!(calls.contains(&format!("run\n--no-graphics\n{vm_name}\n--\n")));
     assert!(calls.contains(&format!("stop\n{vm_name}\n--\n")));
     assert!(calls.contains(&format!("delete\n{vm_name}\n--\n")));
+}
+
+#[test]
+fn public_tart_attach_bridges_guest_exec_and_reclaims_the_attachment_process() {
+    let fake = FakeTart::new();
+    let mut daemon =
+        DaemonProcess::start_tart("tart-attach", &fake.binary).expect("fake Tart daemon starts");
+    let started = daemon
+        .call_v2_after_hello(&start_session())
+        .expect("StartSession response");
+    let started = String::from_utf8(started).expect("StartSession JSON response");
+    let session_id = session_id(&started).to_owned();
+    let attach_token = started
+        .split(r#""attach_token":""#)
+        .nth(1)
+        .and_then(|tail| tail.split('"').next())
+        .expect("initial StartSession response contains attach token")
+        .to_owned();
+
+    let mut stream = daemon
+        .connect_v2_after_hello()
+        .expect("negotiate Tart AttachSession connection");
+    write_v2_frame(
+        &mut stream,
+        &attach_request(&session_id, "att-tart-e2e", &attach_token),
+    )
+    .expect("write Tart AttachSession request");
+    let acknowledgement = String::from_utf8(read_v2_frame(&mut stream).expect("attach ack"))
+        .expect("attach ack JSON");
+    assert!(
+        acknowledgement.contains(r#""ok":true"#),
+        "{acknowledgement}"
+    );
+
+    write_attach_frame(&mut stream, b"physical-boundary-probe\n");
+    write_attach_frame(&mut stream, &[]);
+    assert_eq!(read_attach_frame(&mut stream), b"physical-boundary-probe\n");
+    assert!(read_attach_frame(&mut stream).is_empty());
+
+    let stopped = daemon
+        .call_v2_after_hello(&stop_session(&session_id))
+        .expect("stop Tart session");
+    let stopped = String::from_utf8(stopped).expect("stop JSON");
+    assert!(stopped.contains(r#""phase":"destroyed""#), "{stopped}");
+    assert!(
+        fake.calls()
+            .contains(&format!("exec\n-i\nremuda-{session_id}\n/bin/cat\n--\n"))
+    );
+    assert!(!fake.vm_exists());
+}
+
+#[test]
+fn public_tart_start_passes_the_declared_workspace_to_the_guest_mount_boundary() {
+    let fake = FakeTart::new();
+    let workspace = HarnessDirectory::new("tart-workspace-root").expect("workspace directory");
+    let root = workspace.path.to_str().expect("UTF-8 workspace root");
+    let mut daemon =
+        DaemonProcess::start_tart("tart-workspace", &fake.binary).expect("fake Tart daemon");
+    let started = daemon
+        .call_v2_after_hello(&start_session_with_workspace(root))
+        .expect("workspace StartSession response");
+    let started = String::from_utf8(started).expect("workspace StartSession JSON");
+    let session_id = session_id(&started).to_owned();
+    let stopped = daemon
+        .call_v2_after_hello(&stop_session(&session_id))
+        .expect("workspace StopSession response");
+    assert!(
+        String::from_utf8(stopped)
+            .expect("workspace StopSession JSON")
+            .contains(r#""phase":"destroyed""#)
+    );
+    assert!(fake.calls().contains(&format!(
+        "run\n--no-graphics\n--dir\n{root}\nremuda-{session_id}\n--\n"
+    )));
+    assert!(!fake.vm_exists());
 }
 
 #[test]
@@ -208,6 +338,34 @@ fn public_daemon_compensates_a_short_lived_tart_run_failure_before_boot_confirma
 
     let sessions = daemon.call_v1("PS\n").expect("inspect durable sessions");
     assert!(sessions.contains("\tdestroyed\t"), "{sessions}");
+}
+
+#[test]
+fn public_daemon_compensates_when_tart_guest_agent_never_becomes_ready() {
+    let fake = FakeTart::new();
+    fake.fail_guest_agent();
+    let mut daemon = DaemonProcess::start_tart_with_command_timeout(
+        "tart-guest-agent-failure",
+        &fake.binary,
+        1_000,
+    )
+    .expect("fake Tart daemon");
+
+    let response = daemon
+        .call_v2_after_hello(&start_session())
+        .expect("StartSession readiness failure response");
+    let response = String::from_utf8(response).expect("StartSession readiness failure JSON");
+    assert!(response.contains(r#""ok":false"#), "{response}");
+    assert!(response.contains("Guest Agent unavailable"), "{response}");
+    assert!(
+        !fake.vm_exists(),
+        "unready guest must not leave a clone behind"
+    );
+    daemon.assert_running().expect("daemon remains healthy");
+
+    let calls = fake.calls();
+    assert!(calls.contains("exec\nremuda-ses_"), "{calls}");
+    assert!(calls.contains("delete\nremuda-ses_"), "{calls}");
 }
 
 #[test]

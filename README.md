@@ -2,14 +2,16 @@
 
 > **Fresh horses for your agents.**
 
-Remuda is a self-hosted worker fleet for AI agents and automation. It turns your own
-Mac mini hosts—and, later, Linux machines—into clean, capability-matched environments
-that are leased per task and returned to the herd when work is done.
+Remuda is a reliable host-local session runtime for AI agents and automation. It turns
+one caller-selected Mac host into clean, capability-matched environments that are leased
+per task and reclaimed when work is done. Callers may compose multiple hosts into a fleet;
+Remuda does not yet provide host selection or a central scheduler.
 
 This repository is at the **v0.1 pre-release stage**. It now runs a host-local Unix
-socket daemon with a durable session store, a usable CLI, and a conservative Tart
-provider. It is not production-ready yet: durable exec, artifact streaming, credential
-injection, startup leases, and an external security review remain ahead.
+socket daemon with a durable session store, a low-level CLI, and a conservative Tart
+provider. Treat it as a runtime kernel prototype, not an agent sandbox service: the Mock
+provider simulates lifecycle behavior, while a declared physical Tart workload and
+guest-side result have not passed their release gate yet.
 
 ## Why Remuda?
 
@@ -68,6 +70,25 @@ SCENARIO 4 — idempotent cleanup returns scarce capacity
   cleanup retry: safe; replacement session … admitted immediately
 ```
 
+For command discovery, run `cargo run -p remuda -- --help` or
+`cargo run -p remuda -- help start`. The CLI help names the supported lifecycle and keeps
+the Mock simulation, physical Tart path, and experimental MCP entrypoint distinct.
+
+## Run the public-boundary Mock quickstart
+
+The quickstart exercises the real framed Unix-socket boundary without requiring Tart or a
+second terminal. It generates its own attempt identity, starts one temporary Mock daemon,
+attaches twice to the same opaque echo workload, reads a session-bound workspace, stops the
+session, and removes its temporary state:
+
+```sh
+cargo run -p remudad --example quickstart
+```
+
+This proves protocol and lifecycle behavior only. The workspace file is a pre-seeded host
+fixture; a real guest workload writing back through a physical Tart mount remains a separate
+release gate.
+
 ## Current scope
 
 The initial workspace implements and tests the foundation below:
@@ -86,7 +107,7 @@ working VM fleet.
 ## Architecture
 
 ```text
-agent / CI / CLI / MCP client
+agent / CI / CLI client
              │
              ▼
    remuda (thin client, no scheduling state)
@@ -182,15 +203,20 @@ cargo run -p remudad -- serve --provider tart \
 ```
 
 For every accepted lease, the adapter directly invokes `tart clone IMAGE remuda-SESSION`,
-starts it with `tart run --no-graphics`, and later uses `tart stop` plus `tart delete`.
+starts it with `tart run --no-graphics` (adding `--dir HOST_ROOT` for a declared workspace),
+and later uses `tart stop` plus `tart delete`.
 It never interpolates image references into a shell. Finite Tart commands run in their own
 process group, have a configurable 100–300,000 ms timeout, and retain at most 1 KiB–1 MiB
 from each output stream; a timed-out command terminates its complete process group. The image
 recipe must establish the configured guest working directory (default: `/Users/admin/remuda`).
 
-The Tart adapter has local fake-executable coverage; its physical VM lifecycle has not yet
-passed the dedicated-host gate. Executing arbitrary commands inside the guest is not implemented
-yet, so this release should not be positioned as an agent sandbox service.
+The Tart adapter has both local fake-executable coverage and a dated physical vertical-slice
+receipt covering clone, guest-agent readiness, opaque attach/reconnect, host-mounted workspace
+read, and stop/delete. The physical receipt is intentionally narrower than a production workload
+claim: the current stream bridge uses `/bin/cat`, and arbitrary guest command execution, bootstrap
+delivery, capacity-one reuse, and restart recovery are not implemented yet. Do not position this
+release as a general agent sandbox service. See the [physical vertical-slice receipt](docs/evaluation-receipts/2026-08-05-phase2a-tart-physical-vertical-slice.md)
+for the exact digest, host limits, evidence, and cleanup boundary.
 
 `AttachSession` transport idle timeouts are disabled by default (`--attach-idle-timeout-ms 0`),
 so a healthy silent workload is governed by the caller's cancellation or heartbeat policy. An
@@ -208,18 +234,26 @@ crates/
   remudad/      daemon, atomic store, mock and Tart providers, UDS server
   remuda/       thin UDS CLI
 docs/           architecture decisions and contributor-facing design notes
+  limitations.md current supported surface and explicit release blockers
 ```
 
 ## Roadmap
 
-- **v0.1:** Durable exec, artifact streaming, credential-file injection, startup leases,
-  and CLI/MCP operations over SSH-forwardable UDS.
-- **v0.2:** Docker provider, credential broker, optional virtiofs workspace integration,
-  and a GitHub Actions executor.
-- **v0.3:** Opt-in control plane, fleet registry, and EC2 provider with preemption-aware
-  semantics.
+The next gates prioritize a useful single-host experience over surface-area growth:
 
-See the issue tracker for milestones; a roadmap is not a compatibility promise.
+1. A truthful ten-minute Mock demo with discoverable CLI help and deterministic cleanup.
+2. One physical Tart workload with exact readiness, reconnecting attach, authoritative
+   workspace readback, bootstrap secrecy, and capacity-one reuse.
+3. Installable macOS preview artifacts, service lifecycle, configuration, diagnostics,
+   upgrade, rollback, and uninstall.
+4. A real external consumer canary followed by the remaining v0.2 security and
+   fault-injection release gates.
+
+A second provider, central scheduler, general MCP server, and broad SDK family remain
+deferred until that path is independently repeatable. See
+[the product scope and implementation roadmap](docs/product-scope-and-roadmap.md) for the
+evidence gates and current checkpoint, and [current limitations](docs/limitations.md) for
+the exact supported surface; a roadmap is not a compatibility promise.
 
 ## Contributing and security
 

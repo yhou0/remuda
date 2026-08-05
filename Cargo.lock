@@ -147,6 +147,7 @@ dependencies = [
  "remuda-core",
  "remuda-wire",
  "rustix",
+ "serde_json",
 ]
 
 [[package]]
