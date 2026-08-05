@@ -2,7 +2,7 @@
 
 mod client;
 
-use remuda_core::{SessionId, WorkspacePath, WorkspaceRoot};
+use remuda_core::{AttachToken, AttemptId, SessionId, WorkspacePath, WorkspaceRoot};
 use remuda_wire::{LeaseRequest, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -49,6 +49,7 @@ fn run(mut arguments: Vec<String>) -> Result<(), String> {
             let (request_id, body) = start_body(&mut arguments)?;
             client::call_v2(&socket, &request_id, "StartSession", &body)
         }
+        "attach" => attach_command(&socket, &mut arguments),
         "stop" if arguments.len() == 2 => {
             let session_id =
                 SessionId::parse(arguments[1].clone()).map_err(|error| error.to_string())?;
@@ -97,6 +98,28 @@ fn take_option(arguments: &mut Vec<String>, option: &str) -> Option<String> {
 
 fn required_option(arguments: &mut Vec<String>, option: &str) -> Result<String, String> {
     take_option(arguments, option).ok_or_else(|| format!("missing required {option}"))
+}
+
+fn attach_command(socket: &std::path::Path, arguments: &mut Vec<String>) -> Result<(), String> {
+    if arguments.len() < 2 {
+        return Err(usage());
+    }
+    let session_id = SessionId::parse(arguments[1].clone()).map_err(|error| error.to_string())?;
+    let attempt_id = AttemptId::parse(required_option(arguments, "--attempt-id")?)
+        .map_err(|error| error.to_string())?;
+    let attach_token = AttachToken::parse(required_option(arguments, "--attach-token")?)
+        .map_err(|error| error.to_string())?;
+    let request_id = take_option(arguments, "--request-id").unwrap_or_else(|| "cli-attach".into());
+    if arguments.len() != 2 {
+        return Err(usage());
+    }
+    client::attach(
+        socket,
+        &request_id,
+        session_id.as_str(),
+        attempt_id.as_str(),
+        attach_token.as_str(),
+    )
 }
 
 fn start_body(arguments: &mut Vec<String>) -> Result<(String, Value), String> {
@@ -223,7 +246,7 @@ fn take_options(arguments: &mut Vec<String>, option: &str) -> Result<Vec<String>
 }
 
 fn usage() -> String {
-    "usage: remuda [--socket PATH] <hello|doctor|ps|inspect|start|stop|workspace-list|workspace-stat|workspace-read|lease>; start requires --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX with optional --workspace-root ABSOLUTE_PATH and repeated --capability KEY=VALUE; workspace operations require SESSION_ID RELATIVE_PATH".into()
+    "usage: remuda [--socket PATH] <hello|doctor|ps|inspect|start|attach|stop|workspace-list|workspace-stat|workspace-read|lease>; start requires --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX with optional --workspace-root ABSOLUTE_PATH and repeated --capability KEY=VALUE; attach requires SESSION_ID --attempt-id ID --attach-token TOKEN; workspace operations require SESSION_ID RELATIVE_PATH".into()
 }
 
 #[cfg(test)]

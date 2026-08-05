@@ -1,11 +1,12 @@
 use remuda_wire::{
-    MAX_FRAME_BYTES, MAX_V2_CONTROL_REQUEST_BYTES, MAX_V2_CONTROL_RESPONSE_BYTES, Request,
-    encode_request,
+    MAX_FRAME_BYTES, MAX_V2_ATTACH_FRAME_BYTES, MAX_V2_CONTROL_REQUEST_BYTES,
+    MAX_V2_CONTROL_RESPONSE_BYTES, Request, encode_request,
 };
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::thread;
 
 /// Sends one request over a Unix socket and prints the daemon's line response.
 pub fn call(socket: &Path, request: &Request) -> Result<(), String> {
@@ -47,6 +48,118 @@ pub fn call_v2(
         return Err(v2_operation_failure(operation, &response));
     }
     Ok(())
+}
+
+/// Authenticates and forwards raw `AttachSession` frames between the terminal and the daemon.
+///
+/// The client deliberately treats the workload bytes as opaque. It sends one length-prefixed
+/// frame for each stdin chunk and writes provider frames directly to stdout; workload protocol,
+/// approval, and retry policy remain with the caller.
+pub fn attach(
+    socket: &Path,
+    request_id: &str,
+    session_id: &str,
+    attempt_id: &str,
+    attach_token: &str,
+) -> Result<(), String> {
+    let mut stream = UnixStream::connect(socket)
+        .map_err(|error| format!("cannot connect to {}: {error}", socket.display()))?;
+    negotiate_v2(&mut stream)?;
+    write_v2_request(
+        &mut stream,
+        request_id,
+        "AttachSession",
+        &json!({
+            "session_id": session_id,
+            "attempt_id": attempt_id,
+            "attach_token": attach_token,
+        }),
+    )?;
+    let response = read_v2_response(&mut stream)?;
+    validate_v2_response(&response, request_id)?;
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        print_v2_response(&response)?;
+        return Err(v2_operation_failure("AttachSession", &response));
+    }
+    eprintln!("AttachSession ready for {session_id}");
+
+    let mut input_stream = stream
+        .try_clone()
+        .map_err(|error| format!("clone AttachSession stream: {error}"))?;
+    let input_forwarder = thread::spawn(move || forward_stdin(&mut input_stream));
+
+    let mut stdout = io::stdout().lock();
+    loop {
+        let Some(payload) = read_attach_frame(&mut stream)? else {
+            break;
+        };
+        stdout
+            .write_all(&payload)
+            .map_err(|error| io_error(&error))?;
+        stdout.flush().map_err(|error| io_error(&error))?;
+    }
+
+    // If the provider closes first, stdin may still be a terminal read. Dropping the detached
+    // worker lets the process exit without turning provider closure into an infinite wait.
+    if input_forwarder.is_finished() {
+        input_forwarder
+            .join()
+            .map_err(|_| "stdin AttachSession forwarder panicked".to_owned())??;
+    }
+    Ok(())
+}
+
+fn forward_stdin(stream: &mut UnixStream) -> Result<(), String> {
+    let stdin = io::stdin();
+    let mut stdin = stdin.lock();
+    forward_input(&mut stdin, stream)
+}
+
+fn forward_input<R: Read>(input: &mut R, stream: &mut UnixStream) -> Result<(), String> {
+    let mut payload = vec![0_u8; MAX_V2_ATTACH_FRAME_BYTES];
+    loop {
+        let length = input.read(&mut payload).map_err(|error| io_error(&error))?;
+        if length == 0 {
+            write_attach_frame(stream, &[])?;
+            stream
+                .shutdown(std::net::Shutdown::Write)
+                .map_err(|error| io_error(&error))?;
+            return Ok(());
+        }
+        write_attach_frame(stream, &payload[..length])?;
+    }
+}
+
+fn write_attach_frame(stream: &mut UnixStream, payload: &[u8]) -> Result<(), String> {
+    if payload.len() > MAX_V2_ATTACH_FRAME_BYTES {
+        return Err("AttachSession payload exceeds the negotiated frame limit".into());
+    }
+    let length = u32::try_from(payload.len()).map_err(|_| "AttachSession frame is too large")?;
+    stream
+        .write_all(&length.to_be_bytes())
+        .and_then(|()| stream.write_all(payload))
+        .map_err(|error| io_error(&error))
+}
+
+fn read_attach_frame(stream: &mut UnixStream) -> Result<Option<Vec<u8>>, String> {
+    let mut prefix = [0_u8; 4];
+    stream
+        .read_exact(&mut prefix)
+        .map_err(|error| format!("read AttachSession frame length: {error}"))?;
+    let length = u32::from_be_bytes(prefix) as usize;
+    if length == 0 {
+        return Ok(None);
+    }
+    if length > MAX_V2_ATTACH_FRAME_BYTES {
+        return Err(format!(
+            "daemon declared AttachSession frame length {length}; limit is {MAX_V2_ATTACH_FRAME_BYTES}"
+        ));
+    }
+    let mut payload = vec![0_u8; length];
+    stream
+        .read_exact(&mut payload)
+        .map_err(|error| format!("read AttachSession frame body: {error}"))?;
+    Ok(Some(payload))
 }
 
 /// Sends only the Hello negotiation request to a v2 daemon.
@@ -250,6 +363,57 @@ mod tests {
         call_v2(&socket, "req-doctor", "Doctor", &json!({})).expect("v2 Doctor call");
         server.join().expect("server completed");
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    #[test]
+    fn attach_frame_helpers_round_trip_opaque_bytes_and_half_close() {
+        let (mut writer, mut reader) = UnixStream::pair().expect("socket pair");
+        let payload = b"opaque workload bytes";
+        write_attach_frame(&mut writer, payload).expect("write attach frame");
+        write_attach_frame(&mut writer, &[]).expect("write attach half-close");
+
+        assert_eq!(
+            read_attach_frame(&mut reader).expect("read payload"),
+            Some(payload.to_vec())
+        );
+        assert_eq!(
+            read_attach_frame(&mut reader).expect("read half-close"),
+            None
+        );
+    }
+
+    #[test]
+    fn attach_frame_helpers_reject_oversized_payloads() {
+        let (mut writer, _reader) = UnixStream::pair().expect("socket pair");
+        let payload = vec![0_u8; MAX_V2_ATTACH_FRAME_BYTES + 1];
+        assert!(write_attach_frame(&mut writer, &payload).is_err());
+    }
+
+    #[test]
+    fn attach_stdin_forwarder_splits_input_into_bounded_frames() {
+        let (writer, mut reader) = UnixStream::pair().expect("socket pair");
+        let input = vec![b'x'; MAX_V2_ATTACH_FRAME_BYTES + 1];
+        let forwarder = thread::spawn(move || {
+            let mut writer = writer;
+            forward_input(&mut &input[..], &mut writer)
+        });
+
+        let first = read_attach_frame(&mut reader)
+            .expect("read first frame")
+            .expect("first frame payload");
+        let second = read_attach_frame(&mut reader)
+            .expect("read second frame")
+            .expect("second frame payload");
+        assert_eq!(first.len(), MAX_V2_ATTACH_FRAME_BYTES);
+        assert_eq!(second, vec![b'x']);
+        assert_eq!(
+            read_attach_frame(&mut reader).expect("read half-close"),
+            None
+        );
+        forwarder
+            .join()
+            .expect("forwarder thread")
+            .expect("forward stdin bytes");
     }
 
     #[test]

@@ -3,13 +3,13 @@ use crate::{
 };
 use remuda_core::{FailureClass, OperationResult, Provider, SessionRecord};
 use remuda_wire::{
-    MAX_FRAME_BYTES, Request, Response, V2Request, V2WireError, WorkspaceEntryResponse,
-    WorkspaceObjectKind, encode_doctor_response, encode_hello_response,
-    encode_inspect_sessions_response, encode_list_workspace_response,
-    encode_read_workspace_response, encode_response, encode_start_session_response,
-    encode_stat_workspace_response, encode_stop_session_response, encode_v2_error_response,
-    encode_v2_operation_error_response, operation_hint, parse_request, parse_v2_request,
-    parse_v2_request_length, request_id_hint,
+    AttachSessionRequest, MAX_FRAME_BYTES, MAX_V2_ATTACH_FRAME_BYTES, Request, Response, V2Request,
+    V2WireError, WorkspaceEntryResponse, WorkspaceObjectKind, encode_attach_session_response,
+    encode_doctor_response, encode_hello_response, encode_inspect_sessions_response,
+    encode_list_workspace_response, encode_read_workspace_response, encode_response,
+    encode_start_session_response, encode_stat_workspace_response, encode_stop_session_response,
+    encode_v2_error_response, encode_v2_operation_error_response, operation_hint, parse_request,
+    parse_v2_request, parse_v2_request_length, request_id_hint,
 };
 use rustix::process::getuid;
 use std::fs;
@@ -18,6 +18,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Serves one-request-per-connection messages over a local Unix socket.
 ///
@@ -211,6 +213,9 @@ where
         }
     };
     let response = match parse_v2_request(&operation_payload) {
+        Ok(V2Request::AttachSession(request)) => {
+            return handle_v2_attach_connection(daemon, stream, &request);
+        }
         Ok(V2Request::Hello(request)) => encode_v2_operation_error_response(
             &request.request_id,
             "Hello",
@@ -254,6 +259,142 @@ fn read_v2_payload(
     }
 }
 
+fn handle_v2_attach_connection<P, S>(
+    daemon: &Daemon<P, S>,
+    stream: &mut UnixStream,
+    request: &AttachSessionRequest,
+) -> std::io::Result<()>
+where
+    P: Provider,
+    S: SessionStore,
+{
+    let session_id = request.session_id.clone();
+    let result = daemon.attach(
+        &request.session_id,
+        &request.attempt_id,
+        &request.attach_token,
+        request.request_id.clone(),
+    );
+    let Some(attachment) = result.value else {
+        let response = encode_v2_operation_error_response(
+            &request.request_id,
+            "AttachSession",
+            v2_failure_class(result.failure),
+            "attach_rejected",
+            &result.evidence,
+        )
+        .map_err(v2_encoding_error)?;
+        return stream.write_all(&response);
+    };
+    let acknowledgement = encode_attach_session_response(&request.request_id, &attachment.record)
+        .map_err(v2_encoding_error)?;
+    if let Err(error) = stream.write_all(&acknowledgement) {
+        let _ = daemon.stop_and_destroy(&session_id, "attach-ack-write-failed");
+        return Err(error);
+    }
+    let bridge_result =
+        bridge_attachment_with_timeout(stream, attachment.stream, daemon.attach_idle_timeout());
+    if bridge_result.is_err() {
+        let cleanup = daemon.stop_and_destroy(&session_id, "attach-transport-failed");
+        if let Some(failure) = cleanup.failure {
+            return Err(Error::new(
+                ErrorKind::Other,
+                format!("attach cleanup failed ({failure:?}): {}", cleanup.evidence),
+            ));
+        }
+    }
+    bridge_result
+}
+
+fn bridge_attachment_with_timeout(
+    client: &UnixStream,
+    provider: UnixStream,
+    idle_timeout: Option<Duration>,
+) -> std::io::Result<()> {
+    client.set_read_timeout(idle_timeout)?;
+    client.set_write_timeout(idle_timeout)?;
+    provider.set_read_timeout(idle_timeout)?;
+    provider.set_write_timeout(idle_timeout)?;
+
+    let mut client_reader = client.try_clone()?;
+    let mut provider_writer = provider.try_clone()?;
+    let client_finished = Arc::new(AtomicBool::new(false));
+    let upstream_finished = Arc::clone(&client_finished);
+    let upstream = std::thread::spawn(move || {
+        let result =
+            forward_attach_frames(&mut client_reader, &mut provider_writer, &upstream_finished);
+        if result.is_err() {
+            let _ = provider_writer.shutdown(std::net::Shutdown::Both);
+        }
+        result
+    });
+    let mut client_writer = client.try_clone()?;
+    let mut provider_reader = provider;
+    let downstream_result =
+        forward_provider_bytes(&mut provider_reader, &mut client_writer, &client_finished);
+    if downstream_result.is_err() {
+        let _ = client.shutdown(std::net::Shutdown::Both);
+        let _ = provider_reader.shutdown(std::net::Shutdown::Both);
+    }
+    let upstream_result = upstream
+        .join()
+        .map_err(|_| Error::other("attachment upstream forwarding thread panicked"))?;
+    upstream_result.and(downstream_result)
+}
+
+fn forward_attach_frames(
+    client: &mut UnixStream,
+    provider: &mut UnixStream,
+    client_finished: &AtomicBool,
+) -> std::io::Result<()> {
+    loop {
+        let mut prefix = [0_u8; 4];
+        client.read_exact(&mut prefix)?;
+        let length = u32::from_be_bytes(prefix) as usize;
+        if length == 0 {
+            client_finished.store(true, Ordering::Release);
+            provider.shutdown(std::net::Shutdown::Write)?;
+            return Ok(());
+        }
+        if length > MAX_V2_ATTACH_FRAME_BYTES {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "attach frame exceeds the negotiated limit",
+            ));
+        }
+        let mut payload = vec![0_u8; length];
+        client.read_exact(&mut payload)?;
+        provider.write_all(&payload)?;
+    }
+}
+
+fn forward_provider_bytes(
+    provider: &mut UnixStream,
+    client: &mut UnixStream,
+    client_finished: &AtomicBool,
+) -> std::io::Result<()> {
+    let mut payload = vec![0_u8; MAX_V2_ATTACH_FRAME_BYTES];
+    loop {
+        let length = provider.read(&mut payload)?;
+        if length == 0 {
+            client.write_all(&0_u32.to_be_bytes())?;
+            return if client_finished.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "provider attachment closed before the client half-close",
+                ))
+            };
+        }
+        let length = u32::try_from(length).map_err(|_| {
+            Error::new(ErrorKind::InvalidData, "provider attach frame is too large")
+        })?;
+        client.write_all(&length.to_be_bytes())?;
+        client.write_all(&payload[..length as usize])?;
+    }
+}
+
 fn dispatch_v2_operation<P, S>(
     daemon: &Daemon<P, S>,
     request: V2Request,
@@ -267,7 +408,10 @@ where
         V2Request::StartSession(request) => {
             let result = daemon.request(&request.spec, request.request_id.clone());
             match result.value {
-                Some(record) => encode_start_session_response(&request.request_id, &record),
+                Some(record) => {
+                    let token = daemon.take_issued_attach_token(&record.id);
+                    encode_start_session_response(&request.request_id, &record, token.as_ref())
+                }
                 None => encode_v2_operation_error_response(
                     &request.request_id,
                     "StartSession",
@@ -277,6 +421,7 @@ where
                 ),
             }
         }
+        V2Request::AttachSession(_) => unreachable!("AttachSession upgrades the connection"),
         V2Request::StopSession(request) => {
             let result = daemon.stop_and_destroy(&request.session_id, request.request_id.clone());
             match result.value {
@@ -351,6 +496,7 @@ fn v2_request_id(request: &V2Request) -> &str {
         V2Request::Doctor(request) => &request.request_id,
         V2Request::Hello(request) => &request.request_id,
         V2Request::StartSession(request) => &request.request_id,
+        V2Request::AttachSession(request) => &request.request_id,
         V2Request::StopSession(request) => &request.request_id,
         V2Request::InspectSessions(request) => &request.request_id,
         V2Request::ListWorkspace(request) => &request.request_id,
@@ -364,6 +510,7 @@ fn v2_operation_name(request: &V2Request) -> &'static str {
         V2Request::Doctor(_) => "Doctor",
         V2Request::Hello(_) => "Hello",
         V2Request::StartSession(_) => "StartSession",
+        V2Request::AttachSession(_) => "AttachSession",
         V2Request::StopSession(_) => "StopSession",
         V2Request::InspectSessions(_) => "InspectSessions",
         V2Request::ListWorkspace(_) => "ListWorkspace",
@@ -450,6 +597,8 @@ fn v2_failure_class(failure: Option<FailureClass>) -> &'static str {
 fn v2_operation_error_code(operation: &str, evidence: &str) -> &'static str {
     if operation == "StartSession" && evidence.starts_with("idempotency key is already bound") {
         "idempotency_conflict"
+    } else if operation == "StartSession" && evidence.starts_with("bootstrap payload expired") {
+        "bootstrap_expired"
     } else {
         "operation_failed"
     }
@@ -489,11 +638,12 @@ impl std::error::Error for ServerError {}
 mod tests {
     use super::*;
     use crate::{MemoryStore, MockProvider, SessionStore};
-    use remuda_core::{AttemptId, SessionId, SessionPhase};
+    use remuda_core::{AttachToken, AttemptId, SessionId, SessionPhase};
     use remuda_wire::{LeaseRequest, encode_request};
     use std::net::Shutdown;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
+    use std::time::Instant;
 
     fn temporary_socket_path() -> PathBuf {
         let directory = PathBuf::from("/tmp").join(format!("rs-{}", remuda_core::SessionId::new()));
@@ -545,6 +695,8 @@ mod tests {
                     provider_resource_id: Some("r".repeat(1024)),
                     guest_cwd: None,
                     workspace_root: None,
+                    attach_token_hash: AttachToken::from_random_bytes([9; 32]).verifier(),
+                    bootstrap: None,
                     causation_id: "response-limit-test".into(),
                 })
                 .expect("seed durable record");
@@ -573,6 +725,72 @@ mod tests {
         assert!(response.contains(r#""ok":false"#));
         assert!(response.contains(r#""operation":"InspectSessions""#));
         assert!(response.contains(r#""code":"response_too_large""#));
+    }
+
+    #[test]
+    fn attach_bridge_rejects_a_provider_close_before_the_client_half_close() {
+        let (client, _client_peer) = UnixStream::pair().expect("client socket pair");
+        let (provider, provider_peer) = UnixStream::pair().expect("provider socket pair");
+        drop(provider_peer);
+
+        assert!(
+            bridge_attachment_with_timeout(&client, provider, Some(Duration::from_millis(50)))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn attach_bridge_times_out_when_neither_side_makes_progress() {
+        let (client, _client_peer) = UnixStream::pair().expect("client socket pair");
+        let (provider, _provider_peer) = UnixStream::pair().expect("provider socket pair");
+
+        assert!(
+            bridge_attachment_with_timeout(&client, provider, Some(Duration::from_millis(50)))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn attach_bridge_without_idle_timeout_allows_a_silent_stream_to_continue() {
+        let (client, mut client_peer) = UnixStream::pair().expect("client socket pair");
+        let (provider, mut provider_peer) = UnixStream::pair().expect("provider socket pair");
+        let started = Instant::now();
+        let bridge =
+            std::thread::spawn(move || bridge_attachment_with_timeout(&client, provider, None));
+
+        std::thread::sleep(Duration::from_millis(100));
+        provider_peer
+            .write_all(b"healthy")
+            .expect("provider payload");
+        let mut prefix = [0_u8; 4];
+        client_peer
+            .read_exact(&mut prefix)
+            .expect("client frame prefix");
+        assert_eq!(u32::from_be_bytes(prefix), 7);
+        let mut payload = [0_u8; 7];
+        client_peer
+            .read_exact(&mut payload)
+            .expect("client frame payload");
+        assert_eq!(&payload, b"healthy");
+
+        client_peer
+            .write_all(&0_u32.to_be_bytes())
+            .expect("client half-close frame");
+        client_peer
+            .shutdown(Shutdown::Write)
+            .expect("client write shutdown");
+        let mut provider_eof = [0_u8; 1];
+        assert_eq!(
+            provider_peer
+                .read(&mut provider_eof)
+                .expect("provider half-close"),
+            0
+        );
+        drop(provider_peer);
+
+        let result = bridge.join().expect("bridge thread");
+        assert!(result.is_ok(), "bridge result: {result:?}");
+        assert!(started.elapsed() >= Duration::from_millis(100));
     }
 
     #[test]
