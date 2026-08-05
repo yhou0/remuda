@@ -33,7 +33,7 @@ done
 printf '%s\n' -- >> "$0.calls"
 case "$1" in
   clone) if [ -f "$0.fail_clone" ]; then printf 'name collision' >&2; exit 17; fi; printf '%s' "$3" > "$0.vm" ;;
-  run) if [ -f "$0.fail_run" ]; then exit 23; fi; if [ -f "$0.short_run" ]; then sleep 0.1; exit 0; fi; sleep 5 ;;
+  run) if [ -f "$0.fail_run" ]; then exit 23; fi; if [ -f "$0.short_fail_run" ]; then sleep 0.05; exit 23; fi; if [ -f "$0.short_run" ]; then sleep 1; exit 0; fi; sleep 5 ;;
   list) if [ -f "$0.bad_list" ]; then printf '%s\n' remuda-not-a-valid-session-id; exit 0; fi; if [ -f "$0.slow_list" ]; then sleep 2; fi; if [ -f "$0.vm" ]; then cat "$0.vm"; fi ;;
   stop) exit 0 ;;
   delete) rm -f "$0.vm" ;;
@@ -72,6 +72,11 @@ esac
 
     fn short_run(&self) {
         fs::write(format!("{}.short_run", self.binary.display()), []).expect("mark short Tart run");
+    }
+
+    fn short_fail_run(&self) {
+        fs::write(format!("{}.short_fail_run", self.binary.display()), [])
+            .expect("mark short-lived Tart run failure");
     }
 
     fn vm_exists(&self) -> bool {
@@ -180,6 +185,29 @@ fn public_daemon_compensates_a_clone_when_tart_run_exits_immediately() {
     assert!(calls.contains("clone\nghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));
     assert!(calls.contains("run\n--no-graphics\n"));
     assert!(calls.contains("delete\nremuda-ses_"));
+}
+
+#[test]
+fn public_daemon_compensates_a_short_lived_tart_run_failure_before_boot_confirmation() {
+    let fake = FakeTart::new();
+    fake.short_fail_run();
+    let mut daemon =
+        DaemonProcess::start_tart("tart-short-failure", &fake.binary).expect("fake Tart daemon");
+
+    let response = daemon
+        .call_v2_after_hello(&start_session())
+        .expect("StartSession failure response through Tart provider");
+    let response = String::from_utf8(response).expect("StartSession failure JSON response");
+    assert!(response.contains(r#""ok":false"#), "{response}");
+    assert!(response.contains(r#""operation":"StartSession""#));
+    assert!(
+        !fake.vm_exists(),
+        "failed launch must not leave a clone behind"
+    );
+    daemon.assert_running().expect("daemon remains healthy");
+
+    let sessions = daemon.call_v1("PS\n").expect("inspect durable sessions");
+    assert!(sessions.contains("\tdestroyed\t"), "{sessions}");
 }
 
 #[test]

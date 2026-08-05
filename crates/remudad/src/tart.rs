@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_OUTPUT_LIMIT_BYTES: usize = 16 * 1024;
-const LAUNCH_OBSERVATION_WINDOW: Duration = Duration::from_millis(25);
+// Give a newly spawned Tart process enough time to report a short-lived launch failure under
+// normal host scheduling pressure while keeping StartSession bounded.
+const LAUNCH_OBSERVATION_WINDOW: Duration = Duration::from_millis(250);
 const MIN_COMMAND_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 const MIN_OUTPUT_LIMIT_BYTES: usize = 1024;

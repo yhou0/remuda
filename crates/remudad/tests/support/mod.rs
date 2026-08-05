@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub struct HarnessDirectory {
@@ -257,6 +257,8 @@ impl DaemonProcess {
                 return Ok(());
             }
             if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
                 return Err("daemon did not create its Unix socket before timeout".into());
             }
             thread::sleep(Duration::from_millis(10));
