@@ -142,7 +142,7 @@ cargo run -p remuda -- --socket .remuda-demo/remudad.sock start \
   --workspace-root "$(pwd)"
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock ps
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock attach SESSION_ID \
-  --attempt-id att-demo --attach-token TOKEN < input.bin > output.bin
+  --attempt-id att-demo --attach-token-file /secure/path/attach-token < input.bin > output.bin
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-list SESSION_ID crates --limit 100
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-stat SESSION_ID Cargo.toml
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-read SESSION_ID Cargo.toml --offset 0 --byte-limit 4096
@@ -195,7 +195,9 @@ yet, so this release should not be positioned as an agent sandbox service.
 `AttachSession` transport idle timeouts are disabled by default (`--attach-idle-timeout-ms 0`),
 so a healthy silent workload is governed by the caller's cancellation or heartbeat policy. An
 operator may set a bounded value from 100 to 3,600,000 milliseconds when a local safety policy
-requires it; this does not replace Symphony's turn or stall timeout semantics.
+requires it; this does not replace Symphony's turn or stall timeout semantics. The CLI reads the
+bearer credential from a caller-owned token file (`--attach-token-file`) so the raw token is not
+placed in the process argv; the caller should protect that file with owner-only permissions.
 
 ## Repository layout
 

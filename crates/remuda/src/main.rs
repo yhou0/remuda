@@ -6,6 +6,7 @@ use remuda_core::{AttachToken, AttemptId, SessionId, WorkspacePath, WorkspaceRoo
 use remuda_wire::{LeaseRequest, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::PathBuf;
 
 fn main() {
@@ -107,8 +108,11 @@ fn attach_command(socket: &std::path::Path, arguments: &mut Vec<String>) -> Resu
     let session_id = SessionId::parse(arguments[1].clone()).map_err(|error| error.to_string())?;
     let attempt_id = AttemptId::parse(required_option(arguments, "--attempt-id")?)
         .map_err(|error| error.to_string())?;
-    let attach_token = AttachToken::parse(required_option(arguments, "--attach-token")?)
-        .map_err(|error| error.to_string())?;
+    let token_file = required_option(arguments, "--attach-token-file")?;
+    let token_contents = fs::read_to_string(&token_file)
+        .map_err(|error| format!("cannot read attach token file {token_file}: {error}"))?;
+    let attach_token =
+        AttachToken::parse(token_contents.trim()).map_err(|error| error.to_string())?;
     let request_id = take_option(arguments, "--request-id").unwrap_or_else(|| "cli-attach".into());
     if arguments.len() != 2 {
         return Err(usage());
@@ -246,7 +250,7 @@ fn take_options(arguments: &mut Vec<String>, option: &str) -> Result<Vec<String>
 }
 
 fn usage() -> String {
-    "usage: remuda [--socket PATH] <hello|doctor|ps|inspect|start|attach|stop|workspace-list|workspace-stat|workspace-read|lease>; start requires --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX with optional --workspace-root ABSOLUTE_PATH and repeated --capability KEY=VALUE; attach requires SESSION_ID --attempt-id ID --attach-token TOKEN; workspace operations require SESSION_ID RELATIVE_PATH".into()
+    "usage: remuda [--socket PATH] <hello|doctor|ps|inspect|start|attach|stop|workspace-list|workspace-stat|workspace-read|lease>; start requires --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX with optional --workspace-root ABSOLUTE_PATH and repeated --capability KEY=VALUE; attach requires SESSION_ID --attempt-id ID --attach-token-file PATH; workspace operations require SESSION_ID RELATIVE_PATH".into()
 }
 
 #[cfg(test)]

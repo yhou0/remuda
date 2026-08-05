@@ -15,5 +15,5 @@
 - Cleanup evidence: no provider or VM side effect in the policy tests; existing Mock attach cleanup and reconnect suites remain green
 - Secret-marker scan scope and zero-occurrence result: unchanged from the existing Mock bootstrap receipt; this slice introduces no secret-bearing data
 - Controlled-guard-negative result: explicit bounded timeout still detects a stalled bridge; the default path no longer turns a healthy silent workload into a transport failure after 30 seconds
-- Client surface: `remuda attach SESSION_ID --attempt-id ID --attach-token TOKEN` performs Hello-first authentication and forwards opaque stdin/stdout frames without exposing the credential; the subprocess E2E verifies Mock echo and CLI StopSession cleanup
+- Client surface: `remuda attach SESSION_ID --attempt-id ID --attach-token-file PATH` performs Hello-first authentication and forwards opaque stdin/stdout frames without putting the credential in argv; the subprocess E2E verifies Mock echo and CLI StopSession cleanup
 - Follow-up decision: advance the compatibility slice; next owner is the future thin Symphony connector, which must add response-loss/restart reconciliation, capacity wait/no-fallback, terminal cleanup ordering, and post-side-effect new-attempt failover tests before L4 closure

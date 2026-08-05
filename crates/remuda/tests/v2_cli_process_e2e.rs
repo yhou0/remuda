@@ -208,6 +208,8 @@ fn attach_command_authenticates_and_forwards_opaque_bytes_through_the_mock_echo(
     let session_id = json_field(&started, "session_id");
     let attempt_id = json_field(&started, "attempt_id");
     let attach_token = json_field(&started, "attach_token");
+    let token_file = directory.join("attach-token");
+    fs::write(&token_file, attach_token).expect("write caller-owned attach token file");
 
     let mut attach = Command::new(env!("CARGO_BIN_EXE_remuda"))
         .arg("--socket")
@@ -217,8 +219,8 @@ fn attach_command_authenticates_and_forwards_opaque_bytes_through_the_mock_echo(
             session_id,
             "--attempt-id",
             attempt_id,
-            "--attach-token",
-            attach_token,
+            "--attach-token-file",
+            token_file.to_str().expect("UTF-8 token file path"),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
