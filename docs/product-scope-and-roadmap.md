@@ -9,10 +9,10 @@ Scope: a small, host-local execution daemon for starting, attaching to, inspecti
 - Phase 1 Mock control-plane, v2 Hello-first protocol, durable `sessions.v5` migration,
   reconnecting `AttachSession`, workspace authority, and the redacted Mock bootstrap seam are
   implemented and green at the public daemon boundary: 123 tests pass across the workspace, including
-  the public single-slot `capacity_busy` admission E2E, the short-lived Tart `run` failure
-  compensation E2E, the explicit long-silence attach policy test, and a real `remuda attach` CLI
-  subprocess E2E. The thin `remuda attach` command now exposes the authenticated raw stream without
-  interpreting workload protocol bytes.
+  the public single-slot `capacity_busy` admission and Stop→reuse E2E, the short-lived Tart `run`
+  failure compensation E2E, the explicit long-silence attach policy test, and a real `remuda attach`
+  CLI subprocess E2E. The thin `remuda attach` command now exposes the authenticated raw stream
+  without interpreting workload protocol bytes.
 - Phase 2A Tart command-boundary tests and a fixed-digest physical preflight are recorded. A
   public Tart `StartSession` currently converges safely when the first clone exceeds the finite
   command limit, but a successful capacity-one workload/attach canary remains storage- and
