@@ -44,6 +44,7 @@ impl LeaseRequest {
                 .with_durability(Durability::Durable),
             workspace_root: None,
             relocatable: false,
+            bootstrap: None,
         }
     }
 }

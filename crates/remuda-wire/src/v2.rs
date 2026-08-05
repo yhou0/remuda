@@ -1,6 +1,6 @@
 use remuda_core::{
-    AttemptId, CapabilitySet, DoctorCheck, SessionId, SessionRecord, SessionSpec, WorkspacePath,
-    WorkspaceRoot,
+    AbsoluteGuestPath, AttachToken, AttemptId, BootstrapSecret, CapabilitySet, DoctorCheck,
+    SessionId, SessionRecord, SessionSpec, WorkspacePath, WorkspaceRoot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,7 +13,7 @@ pub const V2_PROTOCOL_MINOR: u16 = 0;
 pub const MAX_V2_CONTROL_REQUEST_BYTES: usize = 64 * 1024;
 /// Maximum framed v2 control response payload, excluding its four-byte prefix.
 pub const MAX_V2_CONTROL_RESPONSE_BYTES: usize = 256 * 1024;
-/// Maximum v2 attach-data frame size. Attach is implemented in a later slice.
+/// Maximum v2 attach-data frame size for the authenticated workload stream.
 pub const MAX_V2_ATTACH_FRAME_BYTES: usize = 64 * 1024;
 /// Maximum raw workspace bytes returned in one v2 control response.
 ///
@@ -57,6 +57,8 @@ pub enum V2Request {
     Hello(HelloRequest),
     /// Starts one immutable attempt through the host-local admission owner.
     StartSession(StartSessionRequest),
+    /// Authenticates and upgrades this connection into one workload byte stream.
+    AttachSession(AttachSessionRequest),
     /// Idempotently stops and destroys one durable session.
     StopSession(StopSessionRequest),
     /// Lists bounded durable session metadata.
@@ -92,6 +94,19 @@ pub struct StartSessionRequest {
     pub request_id: String,
     /// Provider-neutral immutable session requirements.
     pub spec: SessionSpec,
+}
+
+/// A validated `AttachSession` request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachSessionRequest {
+    /// Caller-selected request correlation identifier.
+    pub request_id: String,
+    /// Durable session selected for the authenticated transport upgrade.
+    pub session_id: SessionId,
+    /// Immutable attempt identity that the producer must acknowledge exactly.
+    pub attempt_id: AttemptId,
+    /// Opaque 256-bit session credential issued only by `StartSession`.
+    pub attach_token: AttachToken,
 }
 
 /// A validated `StopSession` request.
@@ -286,6 +301,7 @@ pub fn parse_v2_request(payload: &[u8]) -> Result<V2Request, V2WireError> {
         "Doctor" => parse_doctor_request(request_id, body),
         "Hello" => parse_hello_request(request_id, body),
         "StartSession" => parse_start_session_request(request_id, body),
+        "AttachSession" => parse_attach_session_request(request_id, body),
         "StopSession" => parse_stop_session_request(request_id, body),
         "InspectSessions" => parse_inspect_sessions_request(request_id, body),
         "ListWorkspace" => parse_list_workspace_request(request_id, body),
@@ -345,6 +361,22 @@ fn parse_start_session_request(request_id: String, body: Value) -> Result<V2Requ
         ),
         Some(_) => return Err(V2WireError::MalformedRequest),
     };
+    let bootstrap = body
+        .bootstrap
+        .map(|bootstrap| {
+            let guest_path = AbsoluteGuestPath::parse(bootstrap.guest_path)
+                .map_err(|_| V2WireError::MalformedRequest)?;
+            let bytes =
+                base64_decode(&bootstrap.bytes).map_err(|()| V2WireError::MalformedRequest)?;
+            BootstrapSecret::new(
+                bootstrap.id,
+                bootstrap.expires_at_epoch_ms,
+                guest_path,
+                bytes,
+            )
+            .map_err(|_| V2WireError::MalformedRequest)
+        })
+        .transpose()?;
     let spec = SessionSpec {
         attempt_id,
         idempotency_key: body.idempotency_key,
@@ -352,6 +384,7 @@ fn parse_start_session_request(request_id: String, body: Value) -> Result<V2Requ
         required_capabilities,
         workspace_root,
         relocatable: false,
+        bootstrap,
     };
     spec.validate().map_err(|_| V2WireError::MalformedRequest)?;
     Ok(V2Request::StartSession(StartSessionRequest {
@@ -368,6 +401,18 @@ fn parse_stop_session_request(request_id: String, body: Value) -> Result<V2Reque
     Ok(V2Request::StopSession(StopSessionRequest {
         request_id,
         session_id,
+    }))
+}
+
+fn parse_attach_session_request(request_id: String, body: Value) -> Result<V2Request, V2WireError> {
+    let body: AttachSessionBody =
+        serde_json::from_value(body).map_err(|_| V2WireError::MalformedRequest)?;
+    Ok(V2Request::AttachSession(AttachSessionRequest {
+        request_id,
+        session_id: SessionId::parse(body.session_id).map_err(|_| V2WireError::MalformedRequest)?,
+        attempt_id: AttemptId::parse(body.attempt_id).map_err(|_| V2WireError::MalformedRequest)?,
+        attach_token: AttachToken::parse(body.attach_token)
+            .map_err(|_| V2WireError::MalformedRequest)?,
     }))
 }
 
@@ -464,6 +509,7 @@ pub fn encode_hello_response(request_id: &str) -> Result<Vec<u8>, V2WireError> {
                 "Hello",
                 "Doctor",
                 "StartSession",
+                "AttachSession",
                 "InspectSessions",
                 "StopSession",
                 "ListWorkspace",
@@ -512,6 +558,7 @@ pub fn encode_doctor_response(
 pub fn encode_start_session_response(
     request_id: &str,
     record: &SessionRecord,
+    attach_token: Option<&AttachToken>,
 ) -> Result<Vec<u8>, V2WireError> {
     frame_response(&ResponseEnvelope {
         protocol: ProtocolVersion::current(),
@@ -521,6 +568,7 @@ pub fn encode_start_session_response(
             session_id: record.id.as_str(),
             attempt_id: record.attempt_id.as_str(),
             phase: record.phase.as_str(),
+            attach_token: attach_token.map(AttachToken::as_str),
         }),
         error: None,
     })
@@ -539,7 +587,29 @@ pub fn encode_stop_session_response(
         protocol: ProtocolVersion::current(),
         request_id,
         ok: true,
-        body: Some(StartSessionResponse {
+        body: Some(SessionStateResponse {
+            session_id: record.id.as_str(),
+            attempt_id: record.attempt_id.as_str(),
+            phase: record.phase.as_str(),
+        }),
+        error: None,
+    })
+}
+
+/// Encodes an acknowledgement that an authenticated `AttachSession` upgrade is now active.
+///
+/// # Errors
+///
+/// Returns a typed error if the response cannot be encoded within the output limit.
+pub fn encode_attach_session_response(
+    request_id: &str,
+    record: &SessionRecord,
+) -> Result<Vec<u8>, V2WireError> {
+    frame_response(&ResponseEnvelope {
+        protocol: ProtocolVersion::current(),
+        request_id,
+        ok: true,
+        body: Some(SessionStateResponse {
             session_id: record.id.as_str(),
             attempt_id: record.attempt_id.as_str(),
             phase: record.phase.as_str(),
@@ -569,6 +639,12 @@ pub fn encode_inspect_sessions_response(
                     attempt_id: record.attempt_id.as_str(),
                     phase: record.phase.as_str(),
                     provider_resource_id: record.provider_resource_id.as_deref(),
+                    bootstrap: record.bootstrap.as_ref().map(|bootstrap| BootstrapSummary {
+                        id: &bootstrap.id,
+                        expires_at_epoch_ms: bootstrap.expires_at_epoch_ms,
+                        guest_path: bootstrap.guest_path.as_str(),
+                        delivery_status: bootstrap.delivery_status.as_str(),
+                    }),
                 })
                 .collect(),
         }),
@@ -818,6 +894,48 @@ fn base64_encode(bytes: &[u8]) -> String {
     output
 }
 
+fn base64_decode(value: &str) -> Result<Vec<u8>, ()> {
+    if value.is_empty() || value.len() % 4 != 0 {
+        return Err(());
+    }
+    let mut output = Vec::with_capacity(value.len() / 4 * 3);
+    for (chunk_index, chunk) in value.as_bytes().chunks_exact(4).enumerate() {
+        let final_chunk = chunk_index + 1 == value.len() / 4;
+        let first = base64_value(chunk[0]).ok_or(())?;
+        let second = base64_value(chunk[1]).ok_or(())?;
+        let third = match chunk[2] {
+            b'=' if final_chunk && chunk[3] == b'=' => None,
+            byte => Some(base64_value(byte).ok_or(())?),
+        };
+        let fourth = match chunk[3] {
+            b'=' if final_chunk => None,
+            byte => Some(base64_value(byte).ok_or(())?),
+        };
+        if third.is_none() && fourth.is_some() {
+            return Err(());
+        }
+        output.push((first << 2) | (second >> 4));
+        if let Some(third) = third {
+            output.push(((second & 0b0000_1111) << 4) | (third >> 2));
+            if let Some(fourth) = fourth {
+                output.push(((third & 0b0000_0011) << 6) | fourth);
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn base64_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestEnvelope {
@@ -842,6 +960,15 @@ struct StartSessionBody {
     image: ImageBody,
     required_capabilities: std::collections::BTreeMap<String, String>,
     workspace: Option<WorkspaceBody>,
+    bootstrap: Option<BootstrapBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachSessionBody {
+    session_id: String,
+    attempt_id: String,
+    attach_token: String,
 }
 
 #[derive(Deserialize)]
@@ -849,6 +976,15 @@ struct StartSessionBody {
 struct WorkspaceBody {
     mode: String,
     host_root: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapBody {
+    id: String,
+    expires_at_epoch_ms: u64,
+    guest_path: String,
+    bytes: String,
 }
 
 #[derive(Deserialize)]
@@ -906,7 +1042,7 @@ struct ResponseEnvelope<'a, T> {
 struct HelloResponse {
     negotiated_version: ProtocolVersion,
     limits: EffectiveLimits,
-    capabilities: [&'static str; 8],
+    capabilities: [&'static str; 9],
     build_artifact_digest: &'static str,
 }
 
@@ -924,6 +1060,15 @@ struct DoctorCheckResponse<'a> {
 
 #[derive(Serialize)]
 struct StartSessionResponse<'a> {
+    session_id: &'a str,
+    attempt_id: &'a str,
+    phase: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attach_token: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct SessionStateResponse<'a> {
     session_id: &'a str,
     attempt_id: &'a str,
     phase: &'a str,
@@ -969,6 +1114,16 @@ struct SessionSummary<'a> {
     phase: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider_resource_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bootstrap: Option<BootstrapSummary<'a>>,
+}
+
+#[derive(Serialize)]
+struct BootstrapSummary<'a> {
+    id: &'a str,
+    expires_at_epoch_ms: u64,
+    guest_path: &'a str,
+    delivery_status: &'static str,
 }
 
 #[derive(Serialize)]
@@ -994,6 +1149,7 @@ struct ErrorEnvelope<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use remuda_core::SessionPhase;
 
     fn hello(body: &str) -> String {
         format!(
@@ -1026,6 +1182,91 @@ mod tests {
         assert_eq!(
             parse_v2_request(request.as_bytes()),
             Err(V2WireError::MalformedRequest)
+        );
+    }
+
+    #[test]
+    fn attach_session_requires_an_exact_256_bit_credential() {
+        let valid_token = "a".repeat(64);
+        let request = format!(
+            r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"req-attach","operation":"AttachSession","body":{{"session_id":"ses_abcdef12","attempt_id":"att-attach","attach_token":"{valid_token}"}}}}"#
+        );
+        let Ok(V2Request::AttachSession(attach)) = parse_v2_request(request.as_bytes()) else {
+            panic!("valid AttachSession request must parse");
+        };
+        assert_eq!(attach.attempt_id.as_str(), "att-attach");
+        assert_eq!(
+            attach.attach_token.verifier(),
+            AttachToken::parse(&valid_token).expect("token").verifier()
+        );
+
+        let uppercase_token = format!("A{}", &valid_token[1..]);
+        let uppercase = request.replace(&valid_token, &uppercase_token);
+        assert_eq!(
+            parse_v2_request(uppercase.as_bytes()),
+            Err(V2WireError::MalformedRequest)
+        );
+    }
+
+    #[test]
+    fn bootstrap_payload_is_bounded_and_redacted_after_wire_parsing() {
+        let marker = "seeded-bootstrap-marker";
+        let bytes = base64_encode(marker.as_bytes());
+        let request = format!(
+            r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"req-bootstrap","operation":"StartSession","body":{{"attempt_id":"att-bootstrap","idempotency_key":"idem-bootstrap","image":{{"reference":"ghcr.io/acme/macos","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required_capabilities":{{}},"bootstrap":{{"id":"bootstrap-reference","expires_at_epoch_ms":1,"guest_path":"/private/remuda/bootstrap","bytes":"{bytes}"}}}}}}"#
+        );
+        let Ok(V2Request::StartSession(start)) = parse_v2_request(request.as_bytes()) else {
+            panic!("bounded bootstrap request must parse");
+        };
+        let bootstrap = start.spec.bootstrap.expect("bootstrap payload");
+        assert_eq!(bootstrap.bytes().as_bytes(), marker.as_bytes());
+        assert!(!format!("{bootstrap:?}").contains(marker));
+
+        let oversized = base64_encode(&vec![0; remuda_core::MAX_BOOTSTRAP_SECRET_BYTES + 1]);
+        let oversized_request = request.replace(&bytes, &oversized);
+        assert_eq!(
+            parse_v2_request(oversized_request.as_bytes()),
+            Err(V2WireError::MalformedRequest)
+        );
+    }
+
+    #[test]
+    fn only_the_initial_start_response_can_carry_an_attach_credential() {
+        let token = AttachToken::from_random_bytes([3; 32]);
+        let record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-attach-response".into(),
+            request_fingerprint: "attach-response".into(),
+            phase: SessionPhase::Booting,
+            provider_resource_id: Some("mock-response".into()),
+            guest_cwd: Some("/workspace".into()),
+            workspace_root: None,
+            attach_token_hash: token.verifier(),
+            bootstrap: None,
+            causation_id: "test".into(),
+        };
+
+        let initial = encode_start_session_response("req-start", &record, Some(&token))
+            .expect("encode initial start response");
+        let replay = encode_start_session_response("req-replay", &record, None)
+            .expect("encode replay start response");
+        let stop = encode_stop_session_response("req-stop", &record).expect("encode stop");
+
+        assert!(
+            String::from_utf8(initial[4..].to_vec())
+                .expect("initial JSON")
+                .contains(token.as_str())
+        );
+        assert!(
+            !String::from_utf8(replay[4..].to_vec())
+                .expect("replay JSON")
+                .contains("attach_token")
+        );
+        assert!(
+            !String::from_utf8(stop[4..].to_vec())
+                .expect("stop JSON")
+                .contains("attach_token")
         );
     }
 
