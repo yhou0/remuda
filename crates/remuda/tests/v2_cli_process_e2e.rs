@@ -2,9 +2,10 @@
 
 use remudad::{Daemon, MemoryStore, MockProvider, handle_connection};
 use std::fs;
+use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -162,6 +163,94 @@ fn workspace_read_command_uses_the_session_bound_root_over_the_public_cli() {
     remove_directory(directory);
 }
 
+#[test]
+fn attach_command_authenticates_and_forwards_opaque_bytes_through_the_mock_echo() {
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "remuda-cli-attach-process-test-{}-{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir(&directory).expect("create test directory");
+    let socket = directory.join("remudad.sock");
+    let listener = UnixListener::bind(&socket).expect("bind daemon socket");
+    let daemon = Arc::new(Daemon::new(
+        MockProvider::default(),
+        MemoryStore::default(),
+        1,
+    ));
+    let handler = Arc::clone(&daemon);
+    let server = thread::spawn(move || {
+        for _ in 0..3 {
+            let (stream, _) = listener.accept().expect("accept CLI connection");
+            handle_connection(&handler, stream).expect("handle CLI connection");
+        }
+    });
+
+    let started = run_cli(
+        &socket,
+        &[
+            "start",
+            "--attempt-id",
+            "att-cli-attach-process",
+            "--idempotency-key",
+            "idem-cli-attach-process",
+            "--image",
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--capability",
+            "os=darwin",
+            "--capability",
+            "xcode=16.4",
+            "--capability",
+            "simulator=ios-18",
+        ],
+        "attach start",
+    );
+    let session_id = json_field(&started, "session_id");
+    let attempt_id = json_field(&started, "attempt_id");
+    let attach_token = json_field(&started, "attach_token");
+
+    let mut attach = Command::new(env!("CARGO_BIN_EXE_remuda"))
+        .arg("--socket")
+        .arg(&socket)
+        .args([
+            "attach",
+            session_id,
+            "--attempt-id",
+            attempt_id,
+            "--attach-token",
+            attach_token,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn remuda attach CLI");
+    attach
+        .stdin
+        .take()
+        .expect("attach stdin")
+        .write_all(b"opaque-cli-payload\n")
+        .expect("write attach payload");
+    let attached = attach
+        .wait_with_output()
+        .expect("wait for remuda attach CLI");
+    assert!(
+        attached.status.success(),
+        "attach CLI failed: {}",
+        String::from_utf8_lossy(&attached.stderr)
+    );
+    assert_eq!(attached.stdout, b"opaque-cli-payload\n");
+    let attach_stderr = String::from_utf8(attached.stderr).expect("attach stderr is UTF-8");
+    assert!(attach_stderr.contains("AttachSession ready"));
+    assert!(!attach_stderr.contains(attach_token));
+
+    let stopped = run_cli(&socket, &["stop", session_id], "attach stop");
+    assert!(stopped.contains(r#""phase": "destroyed""#));
+
+    server.join().expect("server completed");
+    remove_directory(directory);
+}
+
 fn run_cli(socket: &Path, arguments: &[&str], label: &str) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_remuda"))
         .arg("--socket")
@@ -176,6 +265,14 @@ fn run_cli(socket: &Path, arguments: &[&str], label: &str) -> String {
     );
     String::from_utf8(output.stdout)
         .unwrap_or_else(|error| panic!("{label} output is UTF-8: {error}"))
+}
+
+fn json_field<'a>(response: &'a str, field: &str) -> &'a str {
+    response
+        .split(&format!(r#""{field}": ""#))
+        .nth(1)
+        .and_then(|tail| tail.split('"').next())
+        .unwrap_or_else(|| panic!("response must contain {field}"))
 }
 
 fn start_workspace_cli(socket: &Path, workspace_root: &Path) -> String {
