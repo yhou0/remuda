@@ -2,8 +2,23 @@ use remuda_core::{
     CapabilitySet, CreatedSession, DoctorCheck, Durability, Isolation, Provider, ProviderError,
     ProviderEvent, ProviderSession, SessionId, SessionPhase, SessionSpec,
 };
+use rustix::process::{Pid, Signal, kill_process_group};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_OUTPUT_LIMIT_BYTES: usize = 16 * 1024;
+const LAUNCH_OBSERVATION_WINDOW: Duration = Duration::from_millis(25);
+const MIN_COMMAND_TIMEOUT: Duration = Duration::from_millis(100);
+const MAX_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+const MIN_OUTPUT_LIMIT_BYTES: usize = 1024;
+const MAX_OUTPUT_LIMIT_BYTES: usize = 1024 * 1024;
 
 /// Operator-supplied configuration for a host's Tart provider.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -16,6 +31,10 @@ pub struct TartConfig {
     pub simulator: String,
     /// Guest working directory established by the approved image recipe.
     pub guest_cwd: String,
+    /// Maximum duration for a finite Tart control command.
+    pub command_timeout: Duration,
+    /// Maximum captured bytes from either standard output or standard error.
+    pub output_limit_bytes: usize,
 }
 
 impl Default for TartConfig {
@@ -25,6 +44,8 @@ impl Default for TartConfig {
             xcode: "16.4".into(),
             simulator: "ios-18".into(),
             guest_cwd: "/Users/admin/remuda".into(),
+            command_timeout: DEFAULT_COMMAND_TIMEOUT,
+            output_limit_bytes: DEFAULT_OUTPUT_LIMIT_BYTES,
         }
     }
 }
@@ -35,13 +56,21 @@ impl Default for TartConfig {
 /// shell. The approved image recipe owns guest provisioning and the returned working directory.
 pub struct TartProvider {
     config: TartConfig,
+    launched: Mutex<BTreeMap<SessionId, Child>>,
 }
 
 impl TartProvider {
     /// Creates a provider from explicit, operator-owned host configuration.
-    #[must_use]
-    pub const fn new(config: TartConfig) -> Self {
-        Self { config }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidRequest`] when command execution limits are out of policy.
+    pub fn new(config: TartConfig) -> Result<Self, ProviderError> {
+        validate_config(&config)?;
+        Ok(Self {
+            config,
+            launched: Mutex::new(BTreeMap::new()),
+        })
     }
 
     fn vm_name(id: &SessionId) -> String {
@@ -49,20 +78,128 @@ impl TartProvider {
     }
 
     fn execute(&self, arguments: &[&str]) -> Result<String, ProviderError> {
-        let output = Command::new(&self.config.binary)
+        let mut command = Command::new(&self.config.binary);
+        command
             .args(arguments)
-            .output()
-            .map_err(|error| command_error(&error))?;
-        if output.status.success() {
-            String::from_utf8(output.stdout)
-                .map_err(|_| ProviderError::Unavailable("tart returned non-UTF-8 output".into()))
-        } else {
-            Err(ProviderError::Unavailable(format!(
-                "tart {} exited with {}",
-                arguments.first().unwrap_or(&"command"),
-                output.status
-            )))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let mut child = command.spawn().map_err(|error| command_error(&error))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ProviderError::Unavailable("cannot capture Tart stdout".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| ProviderError::Unavailable("cannot capture Tart stderr".into()))?;
+        let output_limit = self.config.output_limit_bytes;
+        let stdout_reader = thread::spawn(move || capture_limited(stdout, output_limit));
+        let stderr_reader = thread::spawn(move || capture_limited(stderr, output_limit));
+        let status = wait_for_exit(&mut child, self.config.command_timeout);
+        let timed_out = matches!(status, Ok(None));
+        if timed_out || status.is_err() {
+            let _ = terminate_process_group(&mut child);
+            let _ = child.wait();
         }
+        let stdout = join_capture(stdout_reader)?;
+        let stderr = join_capture(stderr_reader)?;
+        let status = status?;
+        if timed_out {
+            return Err(ProviderError::Unavailable(format!(
+                "tart {} timed out after {} ms{}",
+                command_name(arguments),
+                self.config.command_timeout.as_millis(),
+                stderr_evidence(&stderr)
+            )));
+        }
+        let status = status.expect("completed Tart command has an exit status");
+        if !status.success() {
+            return Err(ProviderError::Unavailable(format!(
+                "tart {} exited with {}{}",
+                command_name(arguments),
+                status,
+                stderr_evidence(&stderr)
+            )));
+        }
+        if stdout.truncated {
+            return Err(ProviderError::Unavailable(format!(
+                "tart {} stdout exceeds the {} byte capture limit",
+                command_name(arguments),
+                self.config.output_limit_bytes
+            )));
+        }
+        String::from_utf8(stdout.bytes)
+            .map_err(|_| ProviderError::Unavailable("tart returned non-UTF-8 output".into()))
+    }
+
+    fn launch(&self, arguments: &[&str]) -> Result<Child, ProviderError> {
+        let mut command = Command::new(&self.config.binary);
+        command
+            .args(arguments)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = command.spawn().map_err(|error| command_error(&error))?;
+        let observation_window = self.config.command_timeout.min(LAUNCH_OBSERVATION_WINDOW);
+        let deadline = Instant::now() + observation_window;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return Err(ProviderError::Unavailable(format!(
+                        "tart {} exited before boot confirmation with {status}",
+                        command_name(arguments)
+                    )));
+                }
+                Ok(None) if Instant::now() >= deadline => return Ok(child),
+                Ok(None) => thread::sleep(Duration::from_millis(2)),
+                Err(error) => {
+                    let _ = terminate_process_group(&mut child);
+                    let _ = child.wait();
+                    return Err(command_error(&error));
+                }
+            }
+        }
+    }
+
+    fn remember_launch(&self, id: &SessionId, child: Child) -> Result<(), ProviderError> {
+        let previous = self
+            .launched
+            .lock()
+            .map_err(|_| ProviderError::Unavailable("Tart launch registry is unavailable".into()))?
+            .insert(id.clone(), child);
+        if let Some(mut previous) = previous {
+            let _ = terminate_process_group(&mut previous);
+            let _ = previous.wait();
+        }
+        Ok(())
+    }
+
+    fn reap_launch(&self, id: &SessionId) -> Result<(), ProviderError> {
+        let Some(mut child) = self
+            .launched
+            .lock()
+            .map_err(|_| ProviderError::Unavailable("Tart launch registry is unavailable".into()))?
+            .remove(id)
+        else {
+            return Ok(());
+        };
+        match wait_for_exit(
+            &mut child,
+            self.config.command_timeout.min(LAUNCH_OBSERVATION_WINDOW),
+        ) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                terminate_process_group(&mut child)?;
+                child.wait().map_err(|error| command_error(&error))?;
+            }
+            Err(error) => {
+                let _ = terminate_process_group(&mut child);
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn exists(&self, id: &SessionId) -> Result<bool, ProviderError> {
@@ -104,14 +241,16 @@ impl Provider for TartProvider {
     fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
         let name = Self::vm_name(id);
         self.execute(&["clone", &spec.image_digest, &name])?;
-        let spawned = Command::new(&self.config.binary)
-            .args(["run", "--no-graphics", &name])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Err(error) = spawned {
+        let child = match self.launch(&["run", "--no-graphics", &name]) {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = self.execute(&["delete", &name]);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.remember_launch(id, child) {
             let _ = self.execute(&["delete", &name]);
-            return Err(command_error(&error));
+            return Err(error);
         }
         Ok(CreatedSession {
             resource_id: name,
@@ -124,29 +263,36 @@ impl Provider for TartProvider {
         if !self.exists(id)? {
             return Err(ProviderError::NotFound);
         }
-        self.execute(&["stop", &name]).map(|_| ())
+        self.execute(&["stop", &name])?;
+        self.reap_launch(id)
     }
 
     fn destroy(&self, id: &SessionId) -> Result<(), ProviderError> {
         let name = Self::vm_name(id);
-        if !self.exists(id)? {
-            return Ok(());
+        if self.exists(id)? {
+            self.execute(&["delete", &name])?;
         }
-        self.execute(&["delete", &name]).map(|_| ())
+        self.reap_launch(id)
     }
 
     fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
-        Ok(self
-            .execute(&["list"])?
+        self.execute(&["list"])?
             .lines()
             .filter_map(|line| line.split_whitespace().next())
             .filter_map(|name| name.strip_prefix("remuda-"))
-            .filter_map(|id| SessionId::parse(id.to_owned()).ok())
-            .map(|id| ProviderSession {
-                id,
-                phase: SessionPhase::Running,
+            .map(|id| {
+                SessionId::parse(id.to_owned())
+                    .map(|id| ProviderSession {
+                        id,
+                        phase: SessionPhase::Running,
+                    })
+                    .map_err(|_| {
+                        ProviderError::Unavailable(
+                            "tart list returned an invalid Remuda VM name".into(),
+                        )
+                    })
             })
-            .collect())
+            .collect()
     }
 
     fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError> {
@@ -154,18 +300,351 @@ impl Provider for TartProvider {
     }
 }
 
+struct CapturedOutput {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+fn wait_for_exit(
+    child: &mut Child,
+    timeout: Duration,
+) -> Result<Option<ExitStatus>, ProviderError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|error| command_error(&error))? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn terminate_process_group(child: &mut Child) -> Result<(), ProviderError> {
+    kill_process_group(Pid::from_child(child), Signal::KILL).map_err(|error| {
+        ProviderError::Unavailable(format!("cannot terminate Tart command: {error}"))
+    })
+}
+
+fn capture_limited<R: Read>(mut reader: R, limit: usize) -> std::io::Result<CapturedOutput> {
+    let mut bytes = Vec::with_capacity(limit.min(4096));
+    let mut buffer = [0_u8; 4096];
+    let mut truncated = false;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(CapturedOutput { bytes, truncated });
+        }
+        let remaining = limit.saturating_sub(bytes.len());
+        let captured = read.min(remaining);
+        bytes.extend_from_slice(&buffer[..captured]);
+        truncated |= captured < read;
+    }
+}
+
+fn join_capture(
+    reader: thread::JoinHandle<std::io::Result<CapturedOutput>>,
+) -> Result<CapturedOutput, ProviderError> {
+    reader
+        .join()
+        .map_err(|_| ProviderError::Unavailable("Tart output reader panicked".into()))?
+        .map_err(|error| ProviderError::Unavailable(format!("cannot read Tart output: {error}")))
+}
+
+fn command_name<'a>(arguments: &[&'a str]) -> &'a str {
+    arguments.first().copied().unwrap_or("command")
+}
+
+fn stderr_evidence(output: &CapturedOutput) -> String {
+    let evidence = String::from_utf8_lossy(&output.bytes);
+    let evidence = evidence.trim();
+    if evidence.is_empty() {
+        String::new()
+    } else if output.truncated {
+        format!("; stderr: {evidence} [truncated]")
+    } else {
+        format!("; stderr: {evidence}")
+    }
+}
+
 fn command_error(error: &std::io::Error) -> ProviderError {
     ProviderError::Unavailable(format!("cannot execute tart: {error}"))
+}
+
+fn validate_config(config: &TartConfig) -> Result<(), ProviderError> {
+    if config.command_timeout < MIN_COMMAND_TIMEOUT || config.command_timeout > MAX_COMMAND_TIMEOUT
+    {
+        return Err(ProviderError::InvalidRequest(
+            "Tart command timeout must be from 100 to 300000 ms".into(),
+        ));
+    }
+    if !(MIN_OUTPUT_LIMIT_BYTES..=MAX_OUTPUT_LIMIT_BYTES).contains(&config.output_limit_bytes) {
+        return Err(ProviderError::InvalidRequest(
+            "Tart output limit must be from 1024 to 1048576 bytes".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use remuda_core::{AttemptId, CapabilitySet};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    struct FakeTart {
+        directory: PathBuf,
+        binary: PathBuf,
+    }
+
+    impl FakeTart {
+        fn new(script: &str) -> Self {
+            let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let directory = std::env::temp_dir().join(format!(
+                "remuda-tart-test-{}-{sequence}",
+                std::process::id()
+            ));
+            fs::create_dir(&directory).expect("create fake Tart directory");
+            let binary = directory.join("fake-tart");
+            fs::write(&binary, script).expect("write fake Tart executable");
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))
+                .expect("make fake Tart executable");
+            Self { directory, binary }
+        }
+
+        fn config(&self, command_timeout: Duration, output_limit_bytes: usize) -> TartConfig {
+            TartConfig {
+                binary: self.binary.clone(),
+                xcode: "16.4".into(),
+                simulator: "ios-18".into(),
+                guest_cwd: "/Users/admin/remuda".into(),
+                command_timeout,
+                output_limit_bytes,
+            }
+        }
+
+        fn calls(&self) -> String {
+            fs::read_to_string(format!("{}.calls", self.binary.display()))
+                .expect("fake Tart call log")
+        }
+    }
+
+    impl Drop for FakeTart {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn session_id() -> SessionId {
+        SessionId::parse("ses_fake_tart").expect("valid session id")
+    }
+
+    fn spec() -> SessionSpec {
+        SessionSpec {
+            attempt_id: AttemptId::parse("att-fake-tart").expect("valid attempt id"),
+            idempotency_key: "idem-fake-tart".into(),
+            image_digest: "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            required_capabilities: CapabilitySet::new(),
+            workspace_root: None,
+            relocatable: false,
+            bootstrap: None,
+        }
+    }
 
     #[test]
     fn session_names_are_scoped_and_reversible() {
         let id = SessionId::new();
         let name = TartProvider::vm_name(&id);
         assert_eq!(name.strip_prefix("remuda-"), Some(id.as_str()));
+    }
+
+    #[test]
+    fn provider_constructor_rejects_out_of_policy_command_bounds() {
+        let fake = FakeTart::new("#!/bin/sh\nexit 0\n");
+        let timeout = TartProvider::new(fake.config(Duration::from_millis(99), 1024));
+        assert!(matches!(timeout, Err(ProviderError::InvalidRequest(_))));
+        let output = TartProvider::new(fake.config(Duration::from_secs(1), 1_048_577));
+        assert!(matches!(output, Err(ProviderError::InvalidRequest(_))));
+    }
+
+    #[test]
+    fn create_uses_exact_argv_and_compensates_an_immediate_run_failure() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+for argument in "$@"; do
+  printf '%s\n' "$argument" >> "$0.calls"
+done
+printf '%s\n' -- >> "$0.calls"
+case "$1" in
+  clone) exit 0 ;;
+  run) exit 23 ;;
+  delete) exit 0 ;;
+  *) exit 0 ;;
+esac
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+
+        let error = provider
+            .create(&session_id(), &spec())
+            .expect_err("an immediate Tart run failure must reject the session");
+
+        let ProviderError::Unavailable(evidence) = error else {
+            panic!("immediate Tart run failure must be transient infrastructure");
+        };
+        assert!(
+            evidence.contains("exited before boot confirmation"),
+            "unexpected Tart failure: {evidence}"
+        );
+        let calls = fake.calls();
+        assert!(calls.contains("clone\nghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nremuda-ses_fake_tart\n--\n"));
+        assert!(calls.contains("run\n--no-graphics\nremuda-ses_fake_tart\n--\n"));
+        assert!(calls.contains("delete\nremuda-ses_fake_tart\n--\n"));
+    }
+
+    #[test]
+    fn finite_commands_time_out_without_waiting_for_the_fake_tart() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+if [ "$1" = list ]; then
+  printf 'timeout-diagnostic' >&2
+  sleep 2
+fi
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_millis(300), 1024))
+            .expect("valid Tart config");
+        let started = Instant::now();
+
+        let error = provider.list().expect_err("slow Tart list must time out");
+
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let ProviderError::Unavailable(evidence) = error else {
+            panic!("timeout must be transient infrastructure");
+        };
+        assert!(evidence.contains("timed out"));
+    }
+
+    #[test]
+    fn destroy_reaps_the_background_tart_run_process_group() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+for argument in "$@"; do
+  printf '%s\n' "$argument" >> "$0.calls"
+done
+printf '%s\n' -- >> "$0.calls"
+case "$1" in
+  clone) exit 0 ;;
+  run) sleep 5 ;;
+  list) printf '%s\n' remuda-ses_fake_tart ;;
+  delete) exit 0 ;;
+  *) exit 0 ;;
+esac
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+        provider
+            .create(&session_id(), &spec())
+            .expect("long-running Tart run is retained for cleanup");
+        let started = Instant::now();
+
+        provider
+            .destroy(&session_id())
+            .expect("destroy must delete the resource and reap Tart run");
+
+        assert!(started.elapsed() < Duration::from_millis(700));
+        assert!(
+            fake.calls().contains("delete\nremuda-ses_fake_tart\n--\n"),
+            "destroy must issue the exact delete argv"
+        );
+    }
+
+    #[test]
+    fn nonzero_stderr_evidence_is_bounded() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+if [ "$1" = list ]; then
+  index=0
+  while [ "$index" -lt 2048 ]; do
+    printf x >&2
+    index=$((index + 1))
+  done
+  exit 19
+fi
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+
+        let error = provider.list().expect_err("non-zero Tart list must fail");
+
+        let ProviderError::Unavailable(evidence) = error else {
+            panic!("Tart command failure must be transient infrastructure");
+        };
+        assert!(evidence.contains("tart list exited"), "{evidence}");
+        assert!(
+            evidence.len() <= 1200,
+            "evidence was not bounded: {evidence}"
+        );
+        assert!(evidence.contains("xxxxxxxxxxxxxxxxxxxxxxxx"));
+    }
+
+    #[test]
+    fn list_rejects_truncated_stdout_instead_of_reporting_partial_provider_reality() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+if [ "$1" = list ]; then
+  index=0
+  while [ "$index" -lt 2048 ]; do
+    printf x
+    index=$((index + 1))
+  done
+fi
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+
+        let error = provider
+            .list()
+            .expect_err("truncated provider list must not be treated as authoritative");
+
+        let ProviderError::Unavailable(evidence) = error else {
+            panic!("truncated provider output must be transient infrastructure");
+        };
+        assert!(
+            evidence.contains("tart list stdout exceeds the 1024 byte capture limit"),
+            "{evidence}"
+        );
+    }
+
+    #[test]
+    fn list_rejects_malformed_remuda_names_instead_of_silently_losing_provider_evidence() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+if [ "$1" = list ]; then
+  printf '%s\n' remuda-not-a-valid-session-id
+fi
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+
+        let error = provider
+            .list()
+            .expect_err("malformed managed VM name must reject provider evidence");
+
+        let ProviderError::Unavailable(evidence) = error else {
+            panic!("malformed provider identity must be transient infrastructure");
+        };
+        assert!(evidence.contains("invalid Remuda VM name"), "{evidence}");
     }
 }
