@@ -45,9 +45,13 @@ pub struct DaemonProcess {
 
 impl DaemonProcess {
     pub fn start_mock(prefix: &str) -> Result<Self, String> {
+        Self::start_mock_with_max_sessions(prefix, 2)
+    }
+
+    pub fn start_mock_with_max_sessions(prefix: &str, max_sessions: usize) -> Result<Self, String> {
         let directory = HarnessDirectory::new(prefix)?;
         let state_dir = directory.path.join("state");
-        Self::start_mock_with_directory(directory, &state_dir)
+        Self::start_mock_with_directory_and_max_sessions(directory, &state_dir, max_sessions)
     }
 
     pub fn start_mock_with_state(prefix: &str, state_dir: &Path) -> Result<Self, String> {
@@ -111,12 +115,22 @@ impl DaemonProcess {
         directory: HarnessDirectory,
         state_dir: &Path,
     ) -> Result<Self, String> {
+        Self::start_mock_with_directory_and_max_sessions(directory, state_dir, 2)
+    }
+
+    fn start_mock_with_directory_and_max_sessions(
+        directory: HarnessDirectory,
+        state_dir: &Path,
+        max_sessions: usize,
+    ) -> Result<Self, String> {
         let socket = directory.path.join("remudad.sock");
         let child = Command::new(env!("CARGO_BIN_EXE_remudad"))
             .args(["serve", "--provider", "mock", "--state-dir"])
             .arg(state_dir)
             .arg("--socket")
             .arg(&socket)
+            .arg("--max-sessions")
+            .arg(max_sessions.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()

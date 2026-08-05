@@ -72,6 +72,38 @@ fn same_idempotency_key_returns_the_original_attempt_without_new_session() {
 }
 
 #[test]
+fn public_daemon_reports_capacity_busy_without_creating_a_second_session() {
+    let mut daemon = DaemonProcess::start_mock_with_max_sessions("p2-capacity", 1)
+        .expect("single-slot mock daemon starts");
+    let first = daemon
+        .call_v2_after_hello(&start_session(
+            "req-capacity-first",
+            "att-capacity-first",
+            "idem-capacity-first",
+        ))
+        .expect("first StartSession response");
+    let first = String::from_utf8(first).expect("first response JSON");
+    assert!(first.contains(r#""ok":true"#));
+    let first_id = session_id(&first).to_owned();
+
+    let second = daemon
+        .call_v2_after_hello(&start_session(
+            "req-capacity-second",
+            "att-capacity-second",
+            "idem-capacity-second",
+        ))
+        .expect("capacity response");
+    let second = String::from_utf8(second).expect("capacity response JSON");
+    assert!(second.contains(r#""ok":false"#));
+    assert!(second.contains(r#""class":"capacity_busy""#));
+    assert!(second.contains(r#""evidence":"host-local session capacity is exhausted""#));
+
+    let sessions = daemon.call_v1("PS\n").expect("inspect sessions");
+    assert_eq!(sessions.matches("OK\tSESSION").count(), 1);
+    assert!(sessions.contains(&first_id));
+}
+
+#[test]
 fn idempotent_replay_after_daemon_restart_reuses_the_durable_attempt() {
     let state = HarnessDirectory::new("s2").expect("durable state directory");
     let first_id = {
