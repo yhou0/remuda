@@ -8,10 +8,11 @@ Scope: a small, host-local execution daemon for starting, attaching to, inspecti
 
 - Phase 1 Mock control-plane, v2 Hello-first protocol, durable `sessions.v5` migration,
   reconnecting `AttachSession`, workspace authority, and the redacted Mock bootstrap seam are
-  implemented and green at the public daemon boundary: 122 tests pass across the workspace, including
-  the public single-slot `capacity_busy` admission E2E, the explicit long-silence attach policy test,
-  and a real `remuda attach` CLI subprocess E2E. The thin `remuda attach` command now exposes the
-  authenticated raw stream without interpreting workload protocol bytes.
+  implemented and green at the public daemon boundary: 123 tests pass across the workspace, including
+  the public single-slot `capacity_busy` admission E2E, the short-lived Tart `run` failure
+  compensation E2E, the explicit long-silence attach policy test, and a real `remuda attach` CLI
+  subprocess E2E. The thin `remuda attach` command now exposes the authenticated raw stream without
+  interpreting workload protocol bytes.
 - Phase 2A Tart command-boundary tests and a fixed-digest physical preflight are recorded. A
   public Tart `StartSession` currently converges safely when the first clone exceeds the finite
   command limit, but a successful capacity-one workload/attach canary remains storage- and
@@ -460,8 +461,8 @@ Required evaluation:
 
 Current local status: the production adapter has a fake-executable L2 suite through the real
 daemon and v2 UDS boundary. It covers direct argv, bounded stderr, finite-command timeout and
-process-group termination, immediate run failure with clone compensation, clone-name collision
-without foreign deletion, external deletion, repeated stop, and reaping of the background
+process-group termination, immediate and short-lived run failure with clone compensation,
+clone-name collision without foreign deletion, external deletion, repeated stop, and reaping of the background
 `tart run` wrapper, and restart reconciliation after external loss without a replacement clone.
 Physical-host evidence now establishes the public UDS `Doctor` path, direct fixed-digest image
 pull, headless boot, inventory visibility, stop, delete, and cleanup of the OCI cache. A real
