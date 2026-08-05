@@ -38,13 +38,14 @@ resources, list provider reality, and surface events. A provider returns the gue
 working directory after it creates a session. Clients must consume that returned value;
 they must not reconstruct a second guest path.
 
-The core crate uses no third-party dependencies so the contract is quick to build,
-auditable, and suitable for mock-backed regression tests. Concrete transport, SQLite,
-and Tart integrations will add focused dependencies at their own boundaries.
+The core crate keeps dependencies deliberately narrow: SHA-256 is used only for durable
+attachment-token verifiers. Concrete transport, SQLite, and Tart integrations remain at focused
+boundaries, keeping the contract quick to audit and suitable for mock-backed regression tests.
 
 ## Security posture
 
-The first usable daemon will bind only to a local UDS. Remote access is expected to use
-SSH UDS forwarding. Long-lived credentials remain outside the VM; v0.1 will inject a
-short-lived credential through stdin into a session-level, mode-0600 well-known path.
-It will never place a secret in argv, logs, or an ambient per-command environment.
+The daemon binds only to a local UDS. Remote access is expected to use SSH UDS forwarding.
+Long-lived credentials remain outside the VM. The current Mock boundary accepts a bounded,
+short-lived bootstrap payload through the UDS request, retains it only in daemon memory, and
+records only redacted metadata. A physical guest delivery channel and its mode-`0600` file remain
+future work; neither design permits a secret in argv, logs, or an ambient per-command environment.

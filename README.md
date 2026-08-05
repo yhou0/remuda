@@ -77,8 +77,8 @@ The initial workspace implements and tests the foundation below:
 | Admission | Exact capability matching, pinned-image validation, host-local capacity checks | Fleet-wide scheduler and control plane |
 | Lifecycle | Explicit state machine, atomic durable file store, restart reconciliation, idempotent stop/destroy | Startup lease, janitor execution |
 | Providers | Stateful `mock` provider and Tart clone/run/stop/delete adapter | Docker, EC2, Firecracker |
-| Clients | Remuda CLI with Hello-first v2 UDS operations: hello, doctor, inspect, start, stop, and descriptor-safe workspace list/stat/read; legacy lease remains for v0.1 compatibility | SSH UDS forwarding, attach/exec, full MCP tools |
-| Safety | Typed failures, pinned images, provider-authoritative guest cwd, session-bound workspace authority, no unsafe Rust | Artifact streaming and session credential injection |
+| Clients | Remuda CLI with Hello-first v2 UDS operations: hello, doctor, inspect, start, raw framed attach, stop, and descriptor-safe workspace list/stat/read; the daemon and CLI keep workload bytes opaque | SSH UDS forwarding, arbitrary exec, full MCP tools |
+| Safety | Typed failures, pinned images, provider-authoritative guest cwd, session-bound workspace authority, owner-only state files, SHA-256 attach-token verifiers, and a bounded/redacted Mock bootstrap-delivery seam | Artifact streaming and physical bootstrap credential injection |
 
 The status table is a contract with contributors: scaffolding is never presented as a
 working VM fleet.
@@ -141,6 +141,8 @@ cargo run -p remuda -- --socket .remuda-demo/remudad.sock start \
   --capability os=darwin --capability xcode=16.4 --capability simulator=ios-18 \
   --workspace-root "$(pwd)"
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock ps
+cargo run -p remuda -- --socket .remuda-demo/remudad.sock attach SESSION_ID \
+  --attempt-id att-demo --attach-token TOKEN < input.bin > output.bin
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-list SESSION_ID crates --limit 100
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-stat SESSION_ID Cargo.toml
 cargo run -p remuda -- --socket .remuda-demo/remudad.sock workspace-read SESSION_ID Cargo.toml --offset 0 --byte-limit 4096
@@ -157,11 +159,13 @@ v2 control-frame bound. A v2 response with `ok: false` is still printed as struc
 JSON, but the CLI exits non-zero so automation cannot mistake a typed daemon error for
 success.
 
-The daemon persists each state change by writing `sessions.v3.tmp`, syncing it, and
-atomically renaming it to `sessions.v3`. On first open it migrates either `sessions.v1`
-or `sessions.v2` without deleting the source file; the v2 migration preserves the
-no-workspace idempotency fingerprint. On restart it compares durable state with the
-provider's resource list before it admits new work.
+The daemon persists each state change by writing `sessions.v5.tmp`, syncing it, and
+atomically renaming it to `sessions.v5`. On first open it migrates `sessions.v1` through
+`sessions.v4` without deleting the source file. The v5 format persists a non-secret SHA-256
+attach-token verifier plus only bootstrap `id`, expiry, guest target, and redacted delivery
+status—never the raw bearer token or bootstrap bytes. The v2 migration preserves the
+no-workspace idempotency fingerprint. On restart it compares durable state with the provider's
+resource list before it admits new work.
 
 ### Use a Tart host
 
@@ -172,16 +176,26 @@ image, switch `--provider` to `tart`:
 cargo run -p remudad -- doctor --provider tart
 cargo run -p remudad -- serve --provider tart \
   --xcode 16.4 --simulator ios-18 \
+  --attach-idle-timeout-ms 0 \
+  --tart-command-timeout-ms 60000 --tart-output-limit-bytes 16384 \
   --state-dir .remuda --socket .remuda/remudad.sock
 ```
 
 For every accepted lease, the adapter directly invokes `tart clone IMAGE remuda-SESSION`,
 starts it with `tart run --no-graphics`, and later uses `tart stop` plus `tart delete`.
-It never interpolates image references into a shell. The image recipe must establish the
-configured guest working directory (default: `/Users/admin/remuda`).
+It never interpolates image references into a shell. Finite Tart commands run in their own
+process group, have a configurable 100–300,000 ms timeout, and retain at most 1 KiB–1 MiB
+from each output stream; a timed-out command terminates its complete process group. The image
+recipe must establish the configured guest working directory (default: `/Users/admin/remuda`).
 
-Tart VM lifecycle is functional; executing arbitrary commands inside the guest is not
-implemented yet, so this release should not be positioned as an agent sandbox service.
+The Tart adapter has local fake-executable coverage; its physical VM lifecycle has not yet
+passed the dedicated-host gate. Executing arbitrary commands inside the guest is not implemented
+yet, so this release should not be positioned as an agent sandbox service.
+
+`AttachSession` transport idle timeouts are disabled by default (`--attach-idle-timeout-ms 0`),
+so a healthy silent workload is governed by the caller's cancellation or heartbeat policy. An
+operator may set a bounded value from 100 to 3,600,000 milliseconds when a local safety policy
+requires it; this does not replace Symphony's turn or stall timeout semantics.
 
 ## Repository layout
 

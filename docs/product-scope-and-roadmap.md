@@ -1,8 +1,27 @@
 # Remuda product scope and implementation roadmap
 
-Status: proposed v0.2 plan  
-Date: 2026-08-02  
+Status: active implementation checkpoint; v0.2 boundary remains proposed  
+Date: 2026-08-05  
 Scope: a small, host-local execution daemon for starting, attaching to, inspecting, and reliably cleaning up one isolated workload session.
+
+## Current implementation checkpoint
+
+- Phase 1 Mock control-plane, v2 Hello-first protocol, durable `sessions.v5` migration,
+  reconnecting `AttachSession`, workspace authority, and the redacted Mock bootstrap seam are
+  implemented and green at the public daemon boundary: 120 tests pass across the workspace, including the
+  explicit long-silence attach policy test. The thin `remuda attach` command now exposes the
+  authenticated raw stream without interpreting workload protocol bytes.
+- Phase 2A Tart command-boundary tests and a fixed-digest physical preflight are recorded. A
+  public Tart `StartSession` currently converges safely when the first clone exceeds the finite
+  command limit, but a successful capacity-one workload/attach canary remains storage- and
+  timeout-policy-gated; no VM or OCI cache is retained after the preflight.
+- The fetched upstream Symphony baseline is recorded in the consumer compatibility profile. The
+  production Attach bridge now has no implicit idle cutoff; an operator can opt into a bounded
+  transport timeout, while Symphony retains turn/stall and retry authority.
+- Immediate next slice: obtain the dedicated physical guest fixture/host capacity for Phase 2B
+  readiness, workload attach, workspace mount, and bootstrap delivery. The Symphony connector is
+  later work and must first pass response-loss/restart, capacity wait/no-fallback, terminal cleanup,
+  and post-side-effect new-attempt tests through the public API.
 
 ## Executive decision
 
@@ -289,6 +308,37 @@ Credential minting, refresh, provider policy, and revocation services remain ext
 
 Remuda does not implement SSH orchestration in v0.2. A caller may forward the UDS using its existing secure transport. The daemon remains unaware of remote usernames, host registries, VPNs, keys, tunnels, or reconnect policy.
 
+### Symphony consumer compatibility profile
+
+Upstream baseline: `openai/symphony` `main` at `f8e8b8a` (2026-07-24). Remuda remains an
+execution substrate; Symphony remains authoritative for tracker state, issue claims, retry queues,
+host selection, continuation turns, and terminal workspace cleanup.
+
+The first supported consumer mapping must preserve these boundaries:
+
+- A Symphony issue dispatch and retry attempt map deterministically to one Remuda `attempt_id` and
+  idempotency key. Losing the StartSession response or restarting Symphony must first inspect or
+  replay that identity; it must not create a second VM or workload process.
+- The selected worker host is part of the effective attempt identity. `capacity_busy` means wait or
+  requeue. There is no silent local fallback, and failover after workspace or workload side effects
+  requires a new immutable attempt rather than transparent replay on another host.
+- Symphony's remote `workspace.root` maps to the caller-declared host workspace authority. Remuda
+  never removes that root. For terminal issues, the connector obtains terminal StopSession evidence
+  before Symphony performs its own root-confined workspace cleanup.
+- `AttachSession` transports opaque workload bytes. Remuda does not interpret or auto-answer Codex
+  approval, tool-input, or user-input-required messages; that policy remains with Symphony and the
+  targeted app-server protocol.
+- Symphony defines turn and stall timeouts from agent-event inactivity. Remuda transport liveness
+  must not impose a shorter semantic idle limit: a healthy, silent long-running command remains
+  attached until caller policy, explicit cancellation, peer loss, or a negotiated heartbeat says
+  otherwise.
+- Symphony currently does not restore live scheduler sessions after restart, while Remuda does
+  persist provider-backed sessions. A connector restart therefore reconciles InspectSessions
+  before fresh dispatch and must explicitly reattach or stop an existing matching attempt.
+
+This profile does not add Symphony, tracker polling, SSH host pools, or retry scheduling to
+`remudad`. It defines the L4 consumer contract for a future thin adapter.
+
 ## Sources of truth
 
 | Fact | Authority |
@@ -348,11 +398,30 @@ Deliverables:
 6. Fault injection at provision, boot, readiness, bootstrap, attach, stream, stop, destroy, save, and reconciliation boundaries.
 
 Current mock-slice status: the framed protocol, durable migration, immutable start,
-inspection, stop, and descriptor-safe workspace list/stat/read are implemented at L0/L1.
-The workspace operation is session-bound host authority only; it is not yet a physical
-Tart mount. Attach/reconnect, bootstrap delivery, and their fault matrix remain pending.
-The current receipt includes a real daemon migration from a v1 fixture through
-reconciliation, inspection, and idempotent terminal StopSession.
+inspection, stop, descriptor-safe workspace list/stat/read, and a **mock-only** raw
+`AttachSession` stream are implemented at L0/L1. The attach stream uses a CSPRNG-issued
+256-bit bearer credential; only its SHA-256 verifier is persisted in `sessions.v5`, the raw
+credential is emitted once in the successful initial `StartSession` response, and it is absent
+from inspect and stop responses. Exact attempt acknowledgement precedes bridged bytes; a clean
+zero-frame detach preserves `Running` for reconnect, while a malformed/oversized frame,
+unexpected EOF, or acknowledgement mismatch converges through cleanup. Production attach
+transport idle timeouts are disabled by default and can be explicitly bounded by the operator;
+direct Mock timeout, early-provider-close, and wrong-producer fault cases are covered locally.
+The workspace operation remains session-bound host authority only, not a
+physical Tart mount. A Mock-only bootstrap seam now accepts a maximum 32 KiB base64 payload,
+rejects it before admission if expired, retains its raw bytes only in daemon memory, and persists
+only `id`, expiry, guest target, and `pending`/`delivered`/`removed` state in `sessions.v5`.
+It delivers once after the provider's exact attach acknowledgement, fails closed on daemon restart
+while delivery remains pending, and converges on delivery failure. This is not yet a physical
+guest-only `0600` write: Mock readiness fault injection, Tart bootstrap transport, guest-file
+removal, process/environment scans, and the complete fault matrix remain pending. The CLI now
+exposes the raw authenticated AttachSession stream, but it does not add workload-protocol
+interpretation or arbitrary exec. Restart reconciliation retains only safe `Booting`/`Running` records; it compensates an
+impossible Accepted-side-effect record and incomplete provisioning/guest-ready/attach/drain/
+relocation states to avoid stranded capacity. A `Stopping` record whose resource is already absent
+becomes `Destroyed`, preserving successful cleanup evidence across the final crash point.
+The current receipt includes a real daemon migration from a v1 fixture through reconciliation,
+inspection, and idempotent terminal StopSession.
 
 Required evaluation:
 
@@ -388,6 +457,21 @@ Required evaluation:
 - **L3:** physical `doctor`, clone, boot readiness, inspect, stop, delete, capacity-busy, and slot-reuse E2E at maximum capacity one.
 - Restart the daemon after each durable lifecycle transition and verify no duplicate VM is created.
 
+Current local status: the production adapter has a fake-executable L2 suite through the real
+daemon and v2 UDS boundary. It covers direct argv, bounded stderr, finite-command timeout and
+process-group termination, immediate run failure with clone compensation, clone-name collision
+without foreign deletion, external deletion, repeated stop, and reaping of the background
+`tart run` wrapper, and restart reconciliation after external loss without a replacement clone.
+Physical-host evidence now establishes the public UDS `Doctor` path, direct fixed-digest image
+pull, headless boot, inventory visibility, stop, delete, and cleanup of the OCI cache. A real
+public `StartSession` with the production provider also proved that a first remote clone which
+exceeds the configured 300-second limit converges to `Destroyed` without a leaked Tart VM. This
+is deliberately **not** a successful L3 capacity-one result: retaining the 25.3 GiB compressed
+base image leaves this host with only about 14 GiB free, so a second safe clone cannot be made;
+the first remote pull also exceeds the current finite-command limit. Successful provider create,
+capacity reuse, and restart scenarios remain gated on adequate storage or a reviewed timeout
+policy change. See the current physical receipt for exact commands and boundaries.
+
 #### Phase 2B — Workload, attach, physical workspace mount, and bootstrap
 
 Guarantee: readiness is reported only after the exact workload transport is attached; the caller reads the authoritative workspace; bootstrap bytes remain private.
@@ -420,6 +504,8 @@ Deliverables:
 4. Exercise client loss, daemon restart, external VM deletion, disk pressure, and stale state.
 5. Scan argv, environment, logs, store, workspace, and reusable image for bootstrap-secret leakage.
 6. Rehearse rollback to the previous execution path without changing the workspace.
+7. Run a Symphony-compatible consumer against the native API without moving tracker, claim, retry,
+   approval, or host-selection authority into Remuda.
 
 Required evaluation:
 
@@ -427,6 +513,11 @@ Required evaluation:
 - **L4 negative path:** workload startup failure, workload crash, unresponsive stream, client loss, daemon restart, host connectivity loss, external VM loss, and cancellation each produce a typed, actionable result.
 - **L4 recovery path:** reuse the same workspace after a failed attempt with a new immutable attempt id; prove no process, secret, VM, socket, or capacity slot from the prior attempt remains.
 - **L4 rollback path:** switch back to the previous execution mechanism without copying, rewriting, or losing the authoritative workspace.
+- **L4 Symphony compatibility:** response loss and orchestrator restart reconcile the same attempt;
+  a live stream may remain silent beyond any operator-configured transport idle limit;
+  `capacity_busy` waits
+  without fallback; terminal cleanup stops the session before caller-owned workspace removal; and
+  failover after side effects uses a new attempt identity.
 - Repeat the full successful scenario twice consecutively on the exact release candidate build and image.
 
 Exit gate: two consecutive clean canaries at capacity one, every negative scenario is evaluated, zero leaked authority, zero orphan VM, and a documented rollback completes within 15 minutes.
@@ -471,6 +562,8 @@ Every backlog item includes its tests and cannot be split into “implementation
 10. Implement reconciliation and janitor only after stale-state, external-loss, active-lease, late-writer, TTL, workspace-preservation, and slot-reuse E2E scenarios exist.
 11. Implement bootstrap delivery only after seeded-marker leakage scans and delivery/removal failure scenarios exist.
 12. Close v0.2 only after capacity-one physical and real-workload E2E matrices, clean-machine onboarding, and rollback rehearsal all have current receipts.
+13. Add the Symphony consumer adapter only after restart/replay, long-silence, capacity wait,
+    terminal cleanup ordering, and side-effected failover tests are red through the public API.
 
 ## Explicit non-goals
 
@@ -555,6 +648,9 @@ If fewer than three answers are yes, keep the feature outside the core and outsi
 | Workspace paths escape or use the wrong host | One explicit authority, traversal-safe APIs, no fallback. |
 | Secret material survives or enters diagnostics | Opaque bounded input, private delivery, no persistence, redaction, negative scans. |
 | Remote access expands into fleet management | UDS only; the caller owns tunnels and host selection. |
+| Symphony restart redispatches a still-live Remuda attempt | Deterministic attempt/idempotency mapping plus InspectSessions reconciliation before dispatch. |
+| Transport timeout is mistaken for Symphony task stall | Transport liveness is separate from caller-owned turn/stall inactivity; use negotiated heartbeat or explicit cancellation. |
+| Capacity pressure causes silent fallback or duplicate cross-host work | Typed `capacity_busy`; wait/requeue, and require a new attempt after side effects. |
 | Hypothetical backends inflate the first release | Paper mappings only; Tart remains the sole implementation. |
 | Physical behavior diverges from mocks | Capacity-one physical smoke and real workload canaries are release gates. |
 | Tests mirror implementation details and miss broken user behavior | Acceptance tests enter through the public daemon/client boundary and assert external outcomes. |
@@ -583,8 +679,11 @@ If fewer than three answers are yes, keep the feature outside the core and outsi
 | docs_skills_authoring | yes | Quickstart, service template, image contract, runbook, troubleshooting, threat model, and compatibility policy ship together. | task: phase 4 | docs |
 | pqi_gate | yes | Each phase reports reliability, state integrity, evidence, operability, maintainability, and delivery delta. | validation: phase closeout | quality |
 | implementation_sequence | yes | Contract precedes mock; mock precedes Tart; Tart precedes physical canary; canary precedes public release. | task: Delivery plan | program |
-| open_questions | yes | Exact framed encoding, legacy-store migration window, symlink policy, bootstrap size limit, and public protocol compatibility window remain Phase 0 decisions. | doc: Phase 0 decision log | project owner |
+| open_questions | yes | Exact framed encoding, legacy-store migration window, symlink policy, and public protocol compatibility window remain Phase 0 decisions. Bootstrap payloads are fixed at 32 KiB. | doc: Phase 0 decision log | project owner |
 
-## Decision before implementation
+## Decision checkpoint
 
-Approve this v0.2 boundary before code work. The immediate next change is Phase 0 only: contracts, threat model, state transitions, and conformance scenarios, with no production runtime mutation.
+The v0.2 boundary remains approved for the current host-local runtime. Phase 0 contract work and
+the Mock/L1 implementation slices are complete enough to advance; physical Phase 2B evidence is
+the next release-gating decision. Do not treat the current Mock or preflight receipts as a
+successful physical Tart workload claim.
