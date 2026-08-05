@@ -1,8 +1,12 @@
 use remuda_core::{
-    CapabilitySet, CreatedSession, DoctorCheck, Durability, Isolation, Provider, ProviderError,
-    ProviderEvent, ProviderSession, SessionId, SessionPhase, SessionSpec,
+    AttemptId, BootstrapDelivery, BootstrapDeliveryStatus, BootstrapMetadata, BootstrapSecret,
+    CapabilitySet, CreatedSession, DoctorCheck, Durability, Isolation, Provider,
+    ProviderAttachment, ProviderError, ProviderEvent, ProviderSession, SessionId, SessionPhase,
+    SessionSpec,
 };
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +19,7 @@ pub struct MockProvider {
 struct MockState {
     capabilities: CapabilitySet,
     sessions: Mutex<BTreeMap<SessionId, ProviderSession>>,
+    bootstrap_deliveries: Mutex<BTreeMap<SessionId, BootstrapMetadata>>,
     create_calls: AtomicUsize,
 }
 
@@ -39,6 +44,7 @@ impl MockProvider {
             state: Arc::new(MockState {
                 capabilities,
                 sessions: Mutex::new(BTreeMap::new()),
+                bootstrap_deliveries: Mutex::new(BTreeMap::new()),
                 create_calls: AtomicUsize::new(0),
             }),
         }
@@ -63,6 +69,27 @@ impl MockProvider {
             .map_err(lock_error)?
             .remove(id)
             .is_some())
+    }
+
+    /// Returns redacted bootstrap delivery metadata retained by the Mock delivery seam.
+    ///
+    /// The Mock never retains bootstrap bytes, so tests can assert this state without exposing a
+    /// payload to provider state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::Unavailable`] if the Mock state lock is poisoned.
+    pub fn bootstrap_delivery(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<BootstrapMetadata>, ProviderError> {
+        Ok(self
+            .state
+            .bootstrap_deliveries
+            .lock()
+            .map_err(lock_error)?
+            .get(id)
+            .cloned())
     }
 }
 
@@ -105,6 +132,11 @@ impl Provider for MockProvider {
     }
     fn destroy(&self, id: &SessionId) -> Result<(), ProviderError> {
         self.state.sessions.lock().map_err(lock_error)?.remove(id);
+        self.state
+            .bootstrap_deliveries
+            .lock()
+            .map_err(lock_error)?
+            .remove(id);
         Ok(())
     }
     fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
@@ -119,6 +151,86 @@ impl Provider for MockProvider {
     }
     fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError> {
         Ok(vec![])
+    }
+    fn attach(
+        &self,
+        id: &SessionId,
+        attempt_id: &AttemptId,
+    ) -> Result<ProviderAttachment, ProviderError> {
+        if !self
+            .state
+            .sessions
+            .lock()
+            .map_err(lock_error)?
+            .contains_key(id)
+        {
+            return Err(ProviderError::NotFound);
+        }
+        let (stream, worker) = UnixStream::pair().map_err(|error| {
+            ProviderError::Unavailable(format!("create mock workload stream: {error}"))
+        })?;
+        std::thread::spawn(move || echo_workload(worker));
+        Ok(ProviderAttachment {
+            attempt_id: attempt_id.clone(),
+            stream,
+        })
+    }
+    fn deliver_bootstrap(
+        &self,
+        id: &SessionId,
+        secret: &BootstrapSecret,
+    ) -> Result<BootstrapDelivery, ProviderError> {
+        if !self
+            .state
+            .sessions
+            .lock()
+            .map_err(lock_error)?
+            .contains_key(id)
+        {
+            return Err(ProviderError::NotFound);
+        }
+        if secret.bytes().as_bytes().is_empty() {
+            return Err(ProviderError::InvalidRequest(
+                "bootstrap payload must not be empty".into(),
+            ));
+        }
+        let mut metadata = secret.metadata();
+        metadata.delivery_status = BootstrapDeliveryStatus::Delivered;
+        self.state
+            .bootstrap_deliveries
+            .lock()
+            .map_err(lock_error)?
+            .insert(id.clone(), metadata.clone());
+        Ok(BootstrapDelivery {
+            id: metadata.id,
+            guest_path: metadata.guest_path,
+        })
+    }
+    fn remove_bootstrap(
+        &self,
+        id: &SessionId,
+        _metadata: &BootstrapMetadata,
+    ) -> Result<(), ProviderError> {
+        self.state
+            .bootstrap_deliveries
+            .lock()
+            .map_err(lock_error)?
+            .remove(id);
+        Ok(())
+    }
+}
+
+fn echo_workload(mut stream: UnixStream) {
+    let Ok(mut reader) = stream.try_clone() else {
+        return;
+    };
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => return,
+            Ok(length) if stream.write_all(&buffer[..length]).is_err() => return,
+            Ok(_) => {}
+        }
     }
 }
 

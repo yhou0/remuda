@@ -1,10 +1,14 @@
 use super::*;
 use remuda_core::{
-    AttemptId, CapabilitySet, FailureClass, Provider, SessionId, SessionPhase, SessionRecord,
-    SessionSpec, WorkspaceRoot,
+    AbsoluteGuestPath, AttachToken, AttemptId, BootstrapDelivery, BootstrapDeliveryStatus,
+    BootstrapMetadata, BootstrapSecret, CapabilitySet, CreatedSession, DoctorCheck, FailureClass,
+    Provider, ProviderAttachment, ProviderError, ProviderEvent, ProviderSession, SessionId,
+    SessionPhase, SessionRecord, SessionSpec, WorkspaceRoot,
 };
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 fn spec() -> SessionSpec {
@@ -16,7 +20,29 @@ fn spec() -> SessionSpec {
         required_capabilities: CapabilitySet::new().with_fact("os", "darwin"),
         workspace_root: None,
         relocatable: false,
+        bootstrap: None,
     }
+}
+
+fn bootstrap_spec() -> SessionSpec {
+    let mut requested = spec();
+    let expiry = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after epoch")
+        .as_millis()
+        .saturating_add(60_000)
+        .try_into()
+        .expect("test expiry fits in u64");
+    requested.bootstrap = Some(
+        BootstrapSecret::new(
+            "bootstrap-test",
+            expiry,
+            AbsoluteGuestPath::parse("/private/remuda/bootstrap").expect("safe private path"),
+            b"seeded-bootstrap-marker".to_vec(),
+        )
+        .expect("valid bootstrap"),
+    );
+    requested
 }
 
 #[test]
@@ -147,6 +173,312 @@ fn cleanup_is_idempotent_and_returns_capacity() {
     assert_eq!(provider.create_calls(), 2);
 }
 
+#[derive(Clone)]
+struct WrongAckProvider(MockProvider);
+
+impl Provider for WrongAckProvider {
+    fn name(&self) -> &'static str {
+        "wrong-ack"
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.0.capabilities()
+    }
+
+    fn doctor(&self) -> Vec<DoctorCheck> {
+        self.0.doctor()
+    }
+
+    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
+        self.0.create(id, spec)
+    }
+
+    fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.0.stop(id)
+    }
+
+    fn destroy(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.0.destroy(id)
+    }
+
+    fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
+        self.0.list()
+    }
+
+    fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.0.poll_events()
+    }
+
+    fn attach(
+        &self,
+        _id: &SessionId,
+        _attempt_id: &AttemptId,
+    ) -> Result<ProviderAttachment, ProviderError> {
+        let (stream, peer) = UnixStream::pair()
+            .map_err(|error| ProviderError::Unavailable(format!("test stream: {error}")))?;
+        drop(peer);
+        Ok(ProviderAttachment {
+            attempt_id: AttemptId::parse("att-wrong-producer").expect("valid wrong test attempt"),
+            stream,
+        })
+    }
+}
+
+#[test]
+fn wrong_producer_attempt_acknowledgement_forces_terminal_cleanup() {
+    let provider = WrongAckProvider(MockProvider::default());
+    let daemon = Daemon::new(provider.clone(), MemoryStore::default(), 1);
+    let record = daemon
+        .request(&spec(), "wrong-ack-start")
+        .value
+        .expect("started");
+    let token = daemon
+        .take_issued_attach_token(&record.id)
+        .expect("initial attachment credential");
+
+    let result = daemon.attach(&record.id, &record.attempt_id, &token, "wrong-ack-attach");
+
+    assert_eq!(result.failure, Some(FailureClass::TransientInfrastructure));
+    assert_eq!(
+        daemon.sessions().expect("durable sessions")[0].phase,
+        SessionPhase::Destroyed
+    );
+    assert!(provider.0.list().expect("provider cleanup").is_empty());
+}
+
+#[derive(Clone)]
+struct BootstrapFailureProvider(MockProvider);
+
+impl Provider for BootstrapFailureProvider {
+    fn name(&self) -> &'static str {
+        "bootstrap-failure"
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.0.capabilities()
+    }
+
+    fn doctor(&self) -> Vec<DoctorCheck> {
+        self.0.doctor()
+    }
+
+    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
+        self.0.create(id, spec)
+    }
+
+    fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.0.stop(id)
+    }
+
+    fn destroy(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.0.destroy(id)
+    }
+
+    fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
+        self.0.list()
+    }
+
+    fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.0.poll_events()
+    }
+
+    fn attach(
+        &self,
+        id: &SessionId,
+        attempt_id: &AttemptId,
+    ) -> Result<ProviderAttachment, ProviderError> {
+        self.0.attach(id, attempt_id)
+    }
+
+    fn deliver_bootstrap(
+        &self,
+        _id: &SessionId,
+        _secret: &BootstrapSecret,
+    ) -> Result<BootstrapDelivery, ProviderError> {
+        Err(ProviderError::Unavailable(
+            "injected bootstrap delivery failure".into(),
+        ))
+    }
+
+    fn remove_bootstrap(
+        &self,
+        id: &SessionId,
+        metadata: &BootstrapMetadata,
+    ) -> Result<(), ProviderError> {
+        self.0.remove_bootstrap(id, metadata)
+    }
+}
+
+#[test]
+fn bootstrap_delivery_failure_converges_without_retaining_payload_or_capacity() {
+    let provider = BootstrapFailureProvider(MockProvider::default());
+    let daemon = Daemon::new(provider.clone(), MemoryStore::default(), 1);
+    let requested = bootstrap_spec();
+    let record = daemon
+        .request(&requested, "bootstrap-failure-start")
+        .value
+        .expect("start accepted before delivery");
+    let token = daemon
+        .take_issued_attach_token(&record.id)
+        .expect("initial attachment token");
+
+    let result = daemon.attach(
+        &record.id,
+        &record.attempt_id,
+        &token,
+        "bootstrap-failure-attach",
+    );
+
+    assert_eq!(result.failure, Some(FailureClass::TransientInfrastructure));
+    assert_eq!(
+        daemon.sessions().expect("durable session")[0].phase,
+        SessionPhase::Destroyed
+    );
+    assert!(provider.0.list().expect("provider cleanup").is_empty());
+    assert!(
+        provider
+            .0
+            .bootstrap_delivery(&record.id)
+            .expect("redacted provider state")
+            .is_none(),
+        "the Mock must retain no payload or delivery state after failed delivery"
+    );
+}
+
+#[derive(Clone)]
+struct WrongBootstrapAcknowledgementProvider(MockProvider);
+
+impl Provider for WrongBootstrapAcknowledgementProvider {
+    fn name(&self) -> &'static str {
+        "wrong-bootstrap-ack"
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.0.capabilities()
+    }
+
+    fn doctor(&self) -> Vec<DoctorCheck> {
+        self.0.doctor()
+    }
+
+    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
+        self.0.create(id, spec)
+    }
+
+    fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.0.stop(id)
+    }
+
+    fn destroy(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.0.destroy(id)
+    }
+
+    fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
+        self.0.list()
+    }
+
+    fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.0.poll_events()
+    }
+
+    fn attach(
+        &self,
+        id: &SessionId,
+        attempt_id: &AttemptId,
+    ) -> Result<ProviderAttachment, ProviderError> {
+        self.0.attach(id, attempt_id)
+    }
+
+    fn deliver_bootstrap(
+        &self,
+        id: &SessionId,
+        secret: &BootstrapSecret,
+    ) -> Result<BootstrapDelivery, ProviderError> {
+        let acknowledged = self.0.deliver_bootstrap(id, secret)?;
+        Ok(BootstrapDelivery {
+            id: acknowledged.id,
+            guest_path: AbsoluteGuestPath::parse("/private/remuda/wrong-target")
+                .expect("safe wrong target"),
+        })
+    }
+
+    fn remove_bootstrap(
+        &self,
+        id: &SessionId,
+        metadata: &BootstrapMetadata,
+    ) -> Result<(), ProviderError> {
+        self.0.remove_bootstrap(id, metadata)
+    }
+}
+
+#[test]
+fn wrong_bootstrap_acknowledgement_removes_a_possibly_written_payload_before_destruction() {
+    let provider = WrongBootstrapAcknowledgementProvider(MockProvider::default());
+    let daemon = Daemon::new(provider.clone(), MemoryStore::default(), 1);
+    let requested = bootstrap_spec();
+    let record = daemon
+        .request(&requested, "wrong-bootstrap-ack-start")
+        .value
+        .expect("start accepted before delivery");
+    let token = daemon
+        .take_issued_attach_token(&record.id)
+        .expect("initial attachment token");
+
+    let result = daemon.attach(
+        &record.id,
+        &record.attempt_id,
+        &token,
+        "wrong-bootstrap-ack-attach",
+    );
+
+    assert_eq!(result.failure, Some(FailureClass::TransientInfrastructure));
+    assert!(result.evidence.contains("acknowledgement did not match"));
+    assert_eq!(
+        daemon.sessions().expect("durable session")[0].phase,
+        SessionPhase::Destroyed
+    );
+    assert!(provider.0.list().expect("provider cleanup").is_empty());
+    assert!(
+        provider
+            .0
+            .bootstrap_delivery(&record.id)
+            .expect("redacted provider state")
+            .is_none(),
+        "a mismatched acknowledgement must still trigger best-effort payload removal"
+    );
+}
+
+#[test]
+fn restart_without_an_in_memory_bootstrap_payload_fails_closed_and_cleans_up() {
+    let provider = MockProvider::default();
+    let store = MemoryStore::default();
+    let first = Daemon::new(provider.clone(), store.clone(), 1);
+    let requested = bootstrap_spec();
+    let record = first
+        .request(&requested, "bootstrap-restart-start")
+        .value
+        .expect("start accepted");
+    let token = first
+        .take_issued_attach_token(&record.id)
+        .expect("initial attachment token");
+    let restarted = Daemon::new(provider.clone(), store.clone(), 1);
+
+    let result = restarted.attach(
+        &record.id,
+        &record.attempt_id,
+        &token,
+        "bootstrap-restart-attach",
+    );
+
+    assert_eq!(result.failure, Some(FailureClass::TransientInfrastructure));
+    assert!(result.evidence.contains("unavailable after daemon restart"));
+    assert_eq!(
+        store.all().expect("durable session")[0].phase,
+        SessionPhase::Destroyed
+    );
+    assert!(provider.list().expect("provider cleanup").is_empty());
+}
+
 #[test]
 fn stopping_a_failed_terminal_record_is_idempotent_without_provider_cleanup() {
     let provider = MockProvider::default();
@@ -162,6 +494,8 @@ fn stopping_a_failed_terminal_record_is_idempotent_without_provider_cleanup() {
             provider_resource_id: None,
             guest_cwd: None,
             workspace_root: None,
+            attach_token_hash: AttachToken::from_random_bytes([10; 32]).verifier(),
+            bootstrap: None,
             causation_id: "failed-terminal".into(),
         })
         .expect("seed failed record");
@@ -366,6 +700,8 @@ fn reconciliation_compensates_a_provider_resource_left_in_provisioning() {
             provider_resource_id: None,
             guest_cwd: None,
             workspace_root: None,
+            attach_token_hash: AttachToken::from_random_bytes([11; 32]).verifier(),
+            bootstrap: None,
             causation_id: "interrupted-create".into(),
         })
         .expect("seed durable provisioning record");
@@ -377,4 +713,246 @@ fn reconciliation_compensates_a_provider_resource_left_in_provisioning() {
         store.all().expect("read reconciled record")[0].phase,
         SessionPhase::Destroyed
     );
+}
+
+#[test]
+fn restart_reconciliation_cleans_up_incomplete_attach_phases_instead_of_stranding_capacity() {
+    let provider = MockProvider::default();
+    let store = MemoryStore::default();
+    let mut session_ids = Vec::new();
+    for phase in [
+        SessionPhase::Accepted,
+        SessionPhase::GuestReady,
+        SessionPhase::Attaching,
+        SessionPhase::Attached,
+        SessionPhase::Draining,
+        SessionPhase::Relocating,
+    ] {
+        let session_id = SessionId::new();
+        let requested = spec();
+        let created = provider
+            .create(&session_id, &requested)
+            .expect("seed created mock resource");
+        store
+            .insert(SessionRecord {
+                id: session_id.clone(),
+                attempt_id: requested.attempt_id.clone(),
+                idempotency_key: requested.idempotency_key.clone(),
+                request_fingerprint: requested.fingerprint(),
+                phase,
+                provider_resource_id: Some(created.resource_id),
+                guest_cwd: Some(created.guest_cwd),
+                workspace_root: None,
+                attach_token_hash: AttachToken::from_random_bytes([12; 32]).verifier(),
+                bootstrap: None,
+                causation_id: format!("restart-{phase:?}"),
+            })
+            .expect("seed interrupted attach record");
+        session_ids.push(session_id);
+    }
+    let restarted = Daemon::new(provider.clone(), store.clone(), 3);
+
+    let changed = restarted.reconcile().expect("restart reconciliation");
+
+    assert_eq!(changed.len(), session_ids.len());
+    assert!(session_ids.iter().all(|id| changed.contains(id)));
+    assert!(provider.list().expect("provider cleanup").is_empty());
+    assert!(
+        store
+            .all()
+            .expect("durable records")
+            .iter()
+            .all(|record| record.phase == SessionPhase::Destroyed)
+    );
+}
+
+#[test]
+fn restart_reconciliation_retains_provider_backed_booting_and_running_records() {
+    let provider = MockProvider::default();
+    let store = MemoryStore::default();
+    let mut expected = Vec::new();
+    for phase in [SessionPhase::Booting, SessionPhase::Running] {
+        let session_id = SessionId::new();
+        let requested = spec();
+        let created = provider
+            .create(&session_id, &requested)
+            .expect("seed created Mock resource");
+        store
+            .insert(SessionRecord {
+                id: session_id.clone(),
+                attempt_id: requested.attempt_id.clone(),
+                idempotency_key: requested.idempotency_key.clone(),
+                request_fingerprint: requested.fingerprint(),
+                phase,
+                provider_resource_id: Some(created.resource_id),
+                guest_cwd: Some(created.guest_cwd),
+                workspace_root: None,
+                attach_token_hash: AttachToken::from_random_bytes([14; 32]).verifier(),
+                bootstrap: None,
+                causation_id: format!("restart-retain-{phase:?}"),
+            })
+            .expect("seed recoverable record");
+        expected.push((session_id, phase));
+    }
+    let restarted = Daemon::new(provider.clone(), store.clone(), 2);
+
+    assert!(
+        restarted
+            .reconcile()
+            .expect("restart reconciliation")
+            .is_empty()
+    );
+    assert_eq!(
+        provider.list().expect("provider state").len(),
+        expected.len()
+    );
+    for (id, phase) in expected {
+        assert_eq!(
+            store
+                .all()
+                .expect("durable records")
+                .into_iter()
+                .find(|record| record.id == id)
+                .expect("retained record")
+                .phase,
+            phase
+        );
+    }
+}
+
+#[test]
+fn restart_reconciliation_records_destroyed_after_provider_absence_during_stopping() {
+    let provider = MockProvider::default();
+    let store = MemoryStore::default();
+    let session_id = SessionId::new();
+    let requested = spec();
+    let bootstrap = BootstrapMetadata::new(
+        "bootstrap-stopping",
+        1,
+        AbsoluteGuestPath::parse("/private/remuda/bootstrap").expect("safe private target"),
+        BootstrapDeliveryStatus::Delivered,
+    )
+    .expect("valid redacted bootstrap metadata");
+    store
+        .insert(SessionRecord {
+            id: session_id.clone(),
+            attempt_id: requested.attempt_id.clone(),
+            idempotency_key: requested.idempotency_key.clone(),
+            request_fingerprint: requested.fingerprint(),
+            phase: SessionPhase::Stopping,
+            provider_resource_id: Some("missing-after-stop".into()),
+            guest_cwd: Some("/workspace".into()),
+            workspace_root: None,
+            attach_token_hash: AttachToken::from_random_bytes([15; 32]).verifier(),
+            bootstrap: Some(bootstrap),
+            causation_id: "restart-stopping".into(),
+        })
+        .expect("seed stopping record with absent provider resource");
+    let restarted = Daemon::new(provider, store.clone(), 1);
+
+    assert_eq!(
+        restarted.reconcile().expect("restart reconciliation"),
+        vec![session_id]
+    );
+    let record = store
+        .all()
+        .expect("durable record")
+        .into_iter()
+        .next()
+        .expect("one record");
+    assert_eq!(record.phase, SessionPhase::Destroyed);
+    assert_eq!(
+        record
+            .bootstrap
+            .expect("bootstrap metadata")
+            .delivery_status,
+        BootstrapDeliveryStatus::Removed
+    );
+}
+
+#[test]
+fn stop_is_idempotent_for_an_evicted_capacity_released_record() {
+    let provider = MockProvider::default();
+    let store = MemoryStore::default();
+    let session_id = SessionId::new();
+    let requested = spec();
+    store
+        .insert(SessionRecord {
+            id: session_id.clone(),
+            attempt_id: requested.attempt_id.clone(),
+            idempotency_key: requested.idempotency_key.clone(),
+            request_fingerprint: requested.fingerprint(),
+            phase: SessionPhase::Evicted,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: AttachToken::from_random_bytes([16; 32]).verifier(),
+            bootstrap: None,
+            causation_id: "evicted-terminal".into(),
+        })
+        .expect("seed evicted record");
+    let daemon = Daemon::new(provider.clone(), store, 1);
+
+    let result = daemon.stop_and_destroy(&session_id, "stop-evicted");
+
+    assert_eq!(
+        result.value.expect("idempotent terminal result").phase,
+        SessionPhase::Evicted
+    );
+    assert_eq!(provider.create_calls(), 0);
+    assert!(provider.list().expect("provider state").is_empty());
+}
+
+#[test]
+fn stop_compensates_every_capacity_consuming_nonterminal_phase() {
+    for phase in [
+        SessionPhase::Accepted,
+        SessionPhase::Provisioning,
+        SessionPhase::Booting,
+        SessionPhase::GuestReady,
+        SessionPhase::Attaching,
+        SessionPhase::Attached,
+        SessionPhase::Running,
+        SessionPhase::Draining,
+        SessionPhase::Relocating,
+        SessionPhase::Stopping,
+    ] {
+        let provider = MockProvider::default();
+        let store = MemoryStore::default();
+        let session_id = SessionId::new();
+        let requested = spec();
+        let created = (phase != SessionPhase::Accepted).then(|| {
+            provider
+                .create(&session_id, &requested)
+                .expect("seed Mock resource")
+        });
+        store
+            .insert(SessionRecord {
+                id: session_id.clone(),
+                attempt_id: requested.attempt_id.clone(),
+                idempotency_key: requested.idempotency_key.clone(),
+                request_fingerprint: requested.fingerprint(),
+                phase,
+                provider_resource_id: created.as_ref().map(|created| created.resource_id.clone()),
+                guest_cwd: created.as_ref().map(|created| created.guest_cwd.clone()),
+                workspace_root: None,
+                attach_token_hash: AttachToken::from_random_bytes([13; 32]).verifier(),
+                bootstrap: None,
+                causation_id: format!("stop-from-{phase:?}"),
+            })
+            .expect("seed durable phase");
+        let daemon = Daemon::new(provider.clone(), store, 1);
+
+        let result = daemon.stop_and_destroy(&session_id, format!("stop-{phase:?}"));
+
+        assert_eq!(
+            result.value.expect("terminal stop result").phase,
+            SessionPhase::Destroyed,
+            "stop must compensate {phase:?}"
+        );
+        assert!(
+            provider.list().expect("provider cleanup").is_empty(),
+            "stop from {phase:?} must leave no provider resource"
+        );
+    }
 }

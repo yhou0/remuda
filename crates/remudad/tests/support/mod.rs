@@ -55,6 +55,58 @@ impl DaemonProcess {
         Self::start_mock_with_directory(directory, state_dir)
     }
 
+    pub fn start_tart(prefix: &str, tart_binary: &Path) -> Result<Self, String> {
+        Self::start_tart_with_command_timeout(prefix, tart_binary, 60_000)
+    }
+
+    pub fn start_tart_with_command_timeout(
+        prefix: &str,
+        tart_binary: &Path,
+        command_timeout_ms: u64,
+    ) -> Result<Self, String> {
+        let directory = HarnessDirectory::new(prefix)?;
+        let state_dir = directory.path.join("state");
+        Self::start_tart_with_directory(directory, &state_dir, tart_binary, command_timeout_ms)
+    }
+
+    pub fn start_tart_with_state(
+        prefix: &str,
+        state_dir: &Path,
+        tart_binary: &Path,
+    ) -> Result<Self, String> {
+        let directory = HarnessDirectory::new(prefix)?;
+        Self::start_tart_with_directory(directory, state_dir, tart_binary, 60_000)
+    }
+
+    fn start_tart_with_directory(
+        directory: HarnessDirectory,
+        state_dir: &Path,
+        tart_binary: &Path,
+        command_timeout_ms: u64,
+    ) -> Result<Self, String> {
+        let socket = directory.path.join("remudad.sock");
+        let child = Command::new(env!("CARGO_BIN_EXE_remudad"))
+            .args(["serve", "--provider", "tart", "--state-dir"])
+            .arg(state_dir)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--tart-bin")
+            .arg(tart_binary)
+            .arg("--tart-command-timeout-ms")
+            .arg(command_timeout_ms.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("spawn Tart daemon: {error}"))?;
+        let mut daemon = Self {
+            _directory: directory,
+            child,
+            socket,
+        };
+        daemon.wait_for_socket()?;
+        Ok(daemon)
+    }
+
     fn start_mock_with_directory(
         directory: HarnessDirectory,
         state_dir: &Path,
@@ -127,6 +179,20 @@ impl DaemonProcess {
             .shutdown(std::net::Shutdown::Write)
             .map_err(|error| format!("finish negotiated v2 request: {error}"))?;
         read_v2_frame(&mut stream)
+    }
+
+    pub fn connect_v2_after_hello(&mut self) -> Result<UnixStream, String> {
+        self.assert_running()?;
+        let mut stream = self.connect()?;
+        stream
+            .write_all(&hello_frame())
+            .map_err(|error| format!("write v2 Hello request: {error}"))?;
+        let response = String::from_utf8(read_v2_frame(&mut stream)?)
+            .map_err(|error| format!("decode Hello response: {error}"))?;
+        if !response.contains(r#""ok":true"#) {
+            return Err(format!("v2 Hello negotiation failed: {response}"));
+        }
+        Ok(stream)
     }
 
     pub fn assert_running(&mut self) -> Result<(), String> {
@@ -206,7 +272,7 @@ fn hello_frame() -> Vec<u8> {
     framed
 }
 
-fn read_v2_frame(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
+pub fn read_v2_frame(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
     let mut length = [0_u8; 4];
     stream
         .read_exact(&mut length)
@@ -220,6 +286,14 @@ fn read_v2_frame(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
         .read_exact(&mut response)
         .map_err(|error| format!("read v2 response body: {error}"))?;
     Ok(response)
+}
+
+pub fn write_v2_frame(stream: &mut UnixStream, json: &str) -> Result<(), String> {
+    let length = u32::try_from(json.len()).map_err(|_| "v2 test request is too large")?;
+    stream
+        .write_all(&length.to_be_bytes())
+        .and_then(|()| stream.write_all(json.as_bytes()))
+        .map_err(|error| format!("write v2 request: {error}"))
 }
 
 impl Drop for DaemonProcess {

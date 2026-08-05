@@ -32,7 +32,7 @@ fn daemon_migrates_a_v1_record_then_exposes_its_reconciled_terminal_stop() {
     assert!(inspected.contains(id.as_str()));
     assert!(inspected.contains("failed"));
     assert!(state.path.join("sessions.v1").exists());
-    assert!(state.path.join("sessions.v3").exists());
+    assert!(state.path.join("sessions.v5").exists());
 
     let stopped = daemon
         .call_v2_after_hello(&frame(&format!(

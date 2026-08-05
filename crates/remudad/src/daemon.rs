@@ -1,19 +1,34 @@
+use crate::token::generate_attach_token;
 use crate::{
     SessionStore, StoreError, WorkspaceEntry, WorkspaceError, WorkspaceMetadata, WorkspaceReader,
 };
 use remuda_core::{
-    CreatedSession, FailureClass, OperationResult, Provider, ProviderError, SessionId,
-    SessionPhase, SessionRecord, SessionSpec, WorkspacePath,
+    AbsoluteGuestPath, AttachToken, AttemptId, BootstrapDeliveryStatus, BootstrapSecret,
+    CreatedSession, FailureClass, OperationResult, Provider, ProviderAttachment, ProviderError,
+    SessionId, SessionPhase, SessionRecord, SessionSpec, WorkspacePath,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The single host-local admission and lifecycle owner.
 pub struct Daemon<P, S> {
     provider: P,
     store: S,
     max_sessions: usize,
-    admission_lock: Mutex<()>,
+    attach_idle_timeout: Option<Duration>,
+    lifecycle_lock: Mutex<()>,
+    attach_token_cache: Mutex<BTreeMap<SessionId, AttachToken>>,
+    bootstrap_secret_cache: Mutex<BTreeMap<SessionId, BootstrapSecret>>,
+}
+
+/// A daemon-authorized workload stream with the final durable record.
+pub struct AttachedSession {
+    /// The record after the authenticated producer acknowledgement was persisted.
+    pub record: SessionRecord,
+    /// The provider-owned duplex stream to bridge until either party closes it.
+    pub stream: UnixStream,
 }
 
 /// Failure while resolving the workspace authority for one durable session.
@@ -37,8 +52,25 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             provider,
             store,
             max_sessions,
-            admission_lock: Mutex::new(()),
+            attach_idle_timeout: None,
+            lifecycle_lock: Mutex::new(()),
+            attach_token_cache: Mutex::new(BTreeMap::new()),
+            bootstrap_secret_cache: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Sets an optional transport-level idle timeout for attached workload streams.
+    ///
+    /// The default is `None`: a silent but healthy stream remains attached until the
+    /// caller cancels it, a peer closes, or a higher-level liveness policy intervenes.
+    #[must_use]
+    pub fn with_attach_idle_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.attach_idle_timeout = timeout;
+        self
+    }
+
+    pub(crate) fn attach_idle_timeout(&self) -> Option<Duration> {
+        self.attach_idle_timeout
     }
 
     /// Returns non-secret provider checks for the local host.
@@ -61,11 +93,22 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 error.to_string(),
             );
         }
-        let Ok(_admission_guard) = self.admission_lock.lock() else {
+        if spec
+            .bootstrap
+            .as_ref()
+            .is_some_and(|bootstrap| bootstrap.is_expired_at(now_epoch_millis()))
+        {
+            return OperationResult::failure(
+                FailureClass::AuthorActionable,
+                causation_id,
+                "bootstrap payload expired before admission",
+            );
+        }
+        let Ok(_lifecycle_guard) = self.lifecycle_lock.lock() else {
             return OperationResult::failure(
                 FailureClass::TransientInfrastructure,
                 causation_id,
-                "admission lock is unavailable",
+                "lifecycle lock is unavailable",
             );
         };
         let records = match self.store.all() {
@@ -119,6 +162,25 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             );
         }
 
+        self.reserve_and_provision(spec, fingerprint, causation_id)
+    }
+
+    fn reserve_and_provision(
+        &self,
+        spec: &SessionSpec,
+        fingerprint: String,
+        causation_id: String,
+    ) -> OperationResult<SessionRecord> {
+        let attach_token = match generate_attach_token() {
+            Ok(token) => token,
+            Err(error) => {
+                return OperationResult::failure(
+                    FailureClass::TransientInfrastructure,
+                    causation_id,
+                    error,
+                );
+            }
+        };
         let mut record = SessionRecord {
             id: SessionId::new(),
             attempt_id: spec.attempt_id.clone(),
@@ -128,6 +190,8 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             provider_resource_id: None,
             guest_cwd: None,
             workspace_root: spec.workspace_root.clone(),
+            attach_token_hash: attach_token.verifier(),
+            bootstrap: spec.bootstrap.as_ref().map(BootstrapSecret::metadata),
             causation_id: causation_id.clone(),
         };
         if let Err(error) = self.store.insert(record.clone()) {
@@ -146,7 +210,16 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 record.provider_resource_id = Some(resource_id);
                 record.guest_cwd = Some(guest_cwd);
                 match self.store.save(record.clone()) {
-                    Ok(()) => OperationResult::success(record, causation_id),
+                    Ok(()) => match self.cache_initial_credentials(
+                        &record.id,
+                        attach_token,
+                        spec.bootstrap.clone(),
+                    ) {
+                        Ok(()) => OperationResult::success(record, causation_id),
+                        Err(error) => {
+                            self.compensate_after_booting_save_failure(record, causation_id, error)
+                        }
+                    },
                     Err(error) => {
                         self.compensate_after_booting_save_failure(record, causation_id, error)
                     }
@@ -163,6 +236,18 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
     /// Returns an error when the durable store cannot be read.
     pub fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
         self.store.all()
+    }
+
+    /// Returns the initial attachment credential once, then removes it from daemon memory.
+    ///
+    /// The durable store contains only its verifier, so callers must retain the credential from
+    /// their initial successful `StartSession` response to reattach after a daemon restart.
+    #[must_use]
+    pub(crate) fn take_issued_attach_token(&self, id: &SessionId) -> Option<AttachToken> {
+        self.attach_token_cache
+            .lock()
+            .ok()
+            .and_then(|mut tokens| tokens.remove(id))
     }
 
     /// Lists bounded entries below a session's durable host-workspace authority.
@@ -213,13 +298,25 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             .map_err(WorkspaceAccessError::Workspace)
     }
 
-    /// Stops and idempotently destroys a running session, returning its capacity slot.
-    pub fn stop_and_destroy(
+    /// Authenticates and opens a provider workload stream for exactly one immutable attempt.
+    ///
+    /// The stream is returned only after `GuestReady`, `Attaching`, `Attached`, and `Running`
+    /// have been durably advanced in order, and after the provider acknowledges the same attempt.
+    pub fn attach(
         &self,
         id: &SessionId,
+        attempt_id: &AttemptId,
+        token: &AttachToken,
         causation_id: impl Into<String>,
-    ) -> OperationResult<SessionRecord> {
+    ) -> OperationResult<AttachedSession> {
         let causation_id = causation_id.into();
+        let Ok(_lifecycle_guard) = self.lifecycle_lock.lock() else {
+            return OperationResult::failure(
+                FailureClass::TransientInfrastructure,
+                causation_id,
+                "lifecycle lock is unavailable",
+            );
+        };
         let mut record = match self.find(id) {
             Ok(record) => record,
             Err(error) => {
@@ -230,7 +327,97 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 );
             }
         };
-        if matches!(record.phase, SessionPhase::Destroyed | SessionPhase::Failed) {
+        if &record.attempt_id != attempt_id {
+            return OperationResult::failure(
+                FailureClass::AuthorActionable,
+                causation_id,
+                "attach attempt does not match the durable session attempt",
+            );
+        }
+        if !record.attach_token_hash.matches(token) {
+            return OperationResult::failure(
+                FailureClass::AuthorActionable,
+                causation_id,
+                "attach credential is not authorized for this session",
+            );
+        }
+        if !matches!(record.phase, SessionPhase::Booting | SessionPhase::Running) {
+            return OperationResult::failure(
+                FailureClass::AuthorActionable,
+                causation_id,
+                format!("session cannot attach from phase {:?}", record.phase),
+            );
+        }
+        if let Err(evidence) = self.ensure_bootstrap_is_attachable(&record) {
+            return self.abort_attach(record, causation_id, evidence);
+        }
+
+        let ProviderAttachment {
+            attempt_id: producer_attempt_id,
+            stream,
+        } = match self.provider.attach(id, attempt_id) {
+            Ok(attachment) => attachment,
+            Err(error) => return self.abort_attach(record, causation_id, provider_evidence(error)),
+        };
+        if producer_attempt_id != record.attempt_id {
+            return self.abort_attach(
+                record,
+                causation_id,
+                "provider attachment acknowledgement did not match the durable attempt".into(),
+            );
+        }
+        if record.phase == SessionPhase::Booting {
+            record.phase = SessionPhase::GuestReady;
+            if let Err(error) = self.store.save(record.clone()) {
+                return store_failure(causation_id, error);
+            }
+        }
+        if let Err(evidence) = self.deliver_pending_bootstrap(&mut record) {
+            return self.abort_attach(record, causation_id, evidence);
+        }
+        record.phase = SessionPhase::Attaching;
+        if let Err(error) = self.store.save(record.clone()) {
+            return self.abort_attach(record, causation_id, error.0);
+        }
+        record.phase = SessionPhase::Attached;
+        if let Err(error) = self.store.save(record.clone()) {
+            return self.abort_attach(record, causation_id, error.0);
+        }
+        record.phase = SessionPhase::Running;
+        if let Err(error) = self.store.save(record.clone()) {
+            return self.abort_attach(record, causation_id, error.0);
+        }
+        OperationResult::success(AttachedSession { record, stream }, causation_id)
+    }
+
+    /// Stops and idempotently destroys a running session, returning its capacity slot.
+    pub fn stop_and_destroy(
+        &self,
+        id: &SessionId,
+        causation_id: impl Into<String>,
+    ) -> OperationResult<SessionRecord> {
+        let causation_id = causation_id.into();
+        let Ok(_lifecycle_guard) = self.lifecycle_lock.lock() else {
+            return OperationResult::failure(
+                FailureClass::TransientInfrastructure,
+                causation_id,
+                "lifecycle lock is unavailable",
+            );
+        };
+        let mut record = match self.find(id) {
+            Ok(record) => record,
+            Err(error) => {
+                return OperationResult::failure(
+                    FailureClass::AuthorActionable,
+                    causation_id,
+                    error.0,
+                );
+            }
+        };
+        if matches!(
+            record.phase,
+            SessionPhase::Destroyed | SessionPhase::Failed | SessionPhase::Evicted
+        ) {
             return OperationResult::success(record, causation_id);
         }
         let needs_provider_cleanup = record.phase != SessionPhase::Accepted;
@@ -250,13 +437,16 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             }
         }
         if needs_provider_cleanup {
-            if let Err(error) = self.cleanup_provider_resource(id) {
+            if let Err(error) = self.cleanup_provider_resource(&mut record) {
                 return provider_failure(causation_id, error);
             }
         }
         record.phase = SessionPhase::Destroyed;
         match self.store.save(record.clone()) {
-            Ok(()) => OperationResult::success(record, causation_id),
+            Ok(()) => {
+                self.discard_initial_credentials(id);
+                OperationResult::success(record, causation_id)
+            }
             Err(error) => store_failure(causation_id, error),
         }
     }
@@ -267,6 +457,10 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
     ///
     /// Returns an error when provider reality or durable records cannot be read or updated.
     pub fn reconcile(&self) -> Result<Vec<SessionId>, StoreError> {
+        let _lifecycle_guard = self
+            .lifecycle_lock
+            .lock()
+            .map_err(|_| StoreError("lifecycle lock is unavailable".into()))?;
         let provider_ids: BTreeSet<_> = self
             .provider
             .list()
@@ -278,19 +472,44 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
         for mut record in self.store.all()? {
             if matches!(
                 record.phase,
-                SessionPhase::Provisioning | SessionPhase::Stopping
+                SessionPhase::Accepted
+                    | SessionPhase::Provisioning
+                    | SessionPhase::GuestReady
+                    | SessionPhase::Attaching
+                    | SessionPhase::Attached
+                    | SessionPhase::Draining
+                    | SessionPhase::Relocating
+                    | SessionPhase::Stopping
             ) && provider_ids.contains(&record.id)
             {
+                // A provider resource reported for Accepted is an impossible partial side
+                // effect; the other listed phases cannot recover their attach stream, one-shot
+                // bootstrap payload, or drain/relocation context. Converge by compensation
+                // instead of leaving a capacity-consuming record that no caller can safely
+                // resume.
                 record.phase = SessionPhase::Stopping;
                 self.store.save(record.clone())?;
-                self.cleanup_provider_resource(&record.id)
+                self.cleanup_provider_resource(&mut record)
                     .map_err(provider_store_error)?;
                 record.phase = SessionPhase::Destroyed;
                 self.store.save(record.clone())?;
+                self.discard_initial_credentials(&record.id);
+                changed.push(record.id);
+            } else if record.phase == SessionPhase::Stopping && !provider_ids.contains(&record.id) {
+                // A crash may occur after provider deletion but before the final durable save.
+                // Provider absence proves cleanup completion, including the private guest target
+                // that disappears with its resource, so retain a successful terminal result.
+                if let Some(bootstrap) = record.bootstrap.as_mut() {
+                    bootstrap.delivery_status = BootstrapDeliveryStatus::Removed;
+                }
+                record.phase = SessionPhase::Destroyed;
+                self.store.save(record.clone())?;
+                self.discard_initial_credentials(&record.id);
                 changed.push(record.id);
             } else if record.phase.consumes_capacity() && !provider_ids.contains(&record.id) {
                 record.phase = SessionPhase::Failed;
                 self.store.save(record.clone())?;
+                self.discard_initial_credentials(&record.id);
                 changed.push(record.id);
             }
         }
@@ -303,6 +522,101 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             .into_iter()
             .find(|record| &record.id == id)
             .ok_or_else(|| StoreError("session does not exist".into()))
+    }
+
+    fn cache_initial_credentials(
+        &self,
+        id: &SessionId,
+        attach_token: AttachToken,
+        bootstrap: Option<BootstrapSecret>,
+    ) -> Result<(), StoreError> {
+        self.attach_token_cache
+            .lock()
+            .map_err(|_| StoreError("attach credential cache lock poisoned".into()))?
+            .insert(id.clone(), attach_token);
+        if let Some(bootstrap) = bootstrap {
+            self.bootstrap_secret_cache
+                .lock()
+                .map_err(|_| StoreError("bootstrap secret cache lock poisoned".into()))?
+                .insert(id.clone(), bootstrap);
+        }
+        Ok(())
+    }
+
+    fn discard_initial_credentials(&self, id: &SessionId) {
+        if let Ok(mut tokens) = self.attach_token_cache.lock() {
+            tokens.remove(id);
+        }
+        if let Ok(mut secrets) = self.bootstrap_secret_cache.lock() {
+            secrets.remove(id);
+        }
+    }
+
+    fn ensure_bootstrap_is_attachable(&self, record: &SessionRecord) -> Result<(), String> {
+        let Some(metadata) = record.bootstrap.as_ref() else {
+            return Ok(());
+        };
+        if metadata.delivery_status != BootstrapDeliveryStatus::Pending {
+            return Ok(());
+        }
+        if metadata.is_expired_at(now_epoch_millis()) {
+            return Err("bootstrap payload expired before private delivery".into());
+        }
+        Self::validate_bootstrap_target(record)?;
+        self.bootstrap_secret_cache
+            .lock()
+            .map_err(|_| "bootstrap secret cache lock poisoned".to_owned())?
+            .contains_key(&record.id)
+            .then_some(())
+            .ok_or_else(|| {
+                "bootstrap payload is unavailable after daemon restart; refusing attachment".into()
+            })
+    }
+
+    fn deliver_pending_bootstrap(&self, record: &mut SessionRecord) -> Result<(), String> {
+        let Some(metadata) = record.bootstrap.clone() else {
+            return Ok(());
+        };
+        if metadata.delivery_status != BootstrapDeliveryStatus::Pending {
+            return Ok(());
+        }
+        let secret = self
+            .bootstrap_secret_cache
+            .lock()
+            .map_err(|_| "bootstrap secret cache lock poisoned".to_owned())?
+            .remove(&record.id)
+            .ok_or_else(|| "bootstrap payload is unavailable for private delivery".to_owned())?;
+        if secret.metadata() != metadata || secret.is_expired_at(now_epoch_millis()) {
+            return Err("bootstrap payload failed an in-memory delivery check".into());
+        }
+        Self::validate_bootstrap_target(record)?;
+        let acknowledgement = self
+            .provider
+            .deliver_bootstrap(&record.id, &secret)
+            .map_err(provider_evidence)?;
+        if acknowledgement.id != metadata.id || acknowledgement.guest_path != metadata.guest_path {
+            return Err("provider bootstrap acknowledgement did not match durable metadata".into());
+        }
+        let Some(metadata) = record.bootstrap.as_mut() else {
+            return Err("bootstrap metadata disappeared during delivery".into());
+        };
+        metadata.delivery_status = BootstrapDeliveryStatus::Delivered;
+        self.store.save(record.clone()).map_err(|error| error.0)
+    }
+
+    fn validate_bootstrap_target(record: &SessionRecord) -> Result<(), String> {
+        let Some(metadata) = record.bootstrap.as_ref() else {
+            return Ok(());
+        };
+        let guest_cwd = record.guest_cwd.as_ref().ok_or_else(|| {
+            "provider did not return an authoritative guest working directory".to_owned()
+        })?;
+        let guest_workspace = AbsoluteGuestPath::parse(guest_cwd.clone())
+            .map_err(|_| "provider returned an unsafe guest working directory".to_owned())?;
+        if metadata.guest_path.is_at_or_below(&guest_workspace) {
+            return Err("bootstrap target overlaps the provider guest workspace".into());
+        }
+        Ok(())
     }
 
     fn workspace_reader(&self, id: &SessionId) -> Result<WorkspaceReader, WorkspaceAccessError> {
@@ -327,14 +641,42 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
     ) -> OperationResult<SessionRecord> {
         record.phase = SessionPhase::Stopping;
         let _ = self.store.save(record.clone());
-        if let Err(error) = self.cleanup_provider_resource(&record.id) {
+        if let Err(error) = self.cleanup_provider_resource(&mut record) {
             return provider_failure(causation_id, error);
         }
         record.phase = SessionPhase::Destroyed;
+        let id = record.id.clone();
         match self.store.save(record) {
-            Ok(()) => store_failure(causation_id, persistence_error),
+            Ok(()) => {
+                self.discard_initial_credentials(&id);
+                store_failure(causation_id, persistence_error)
+            }
             Err(error) => store_failure(causation_id, error),
         }
+    }
+
+    fn abort_attach(
+        &self,
+        mut record: SessionRecord,
+        causation_id: String,
+        evidence: String,
+    ) -> OperationResult<AttachedSession> {
+        record.phase = SessionPhase::Stopping;
+        let _ = self.store.save(record.clone());
+        if let Err(error) = self.cleanup_provider_resource(&mut record) {
+            return provider_failure(causation_id, error);
+        }
+        record.phase = SessionPhase::Destroyed;
+        let id = record.id.clone();
+        if let Err(error) = self.store.save(record) {
+            return store_failure(causation_id, error);
+        }
+        self.discard_initial_credentials(&id);
+        OperationResult::failure(
+            FailureClass::TransientInfrastructure,
+            causation_id,
+            evidence,
+        )
     }
 
     fn compensate_after_create_error(
@@ -345,7 +687,7 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
     ) -> OperationResult<SessionRecord> {
         record.phase = SessionPhase::Stopping;
         let _ = self.store.save(record.clone());
-        if let Err(error) = self.cleanup_provider_resource(&record.id) {
+        if let Err(error) = self.cleanup_provider_resource(&mut record) {
             return provider_failure(causation_id, error);
         }
         record.phase = SessionPhase::Destroyed;
@@ -355,16 +697,38 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
         provider_failure(causation_id, create_error)
     }
 
-    fn cleanup_provider_resource(&self, id: &SessionId) -> Result<(), ProviderError> {
-        match self.provider.stop(id) {
+    fn cleanup_provider_resource(&self, record: &mut SessionRecord) -> Result<(), ProviderError> {
+        if let Some(metadata) = record.bootstrap.as_mut() {
+            if metadata.delivery_status != BootstrapDeliveryStatus::Removed {
+                match self.provider.remove_bootstrap(&record.id, metadata) {
+                    Ok(()) | Err(ProviderError::NotFound) => {
+                        metadata.delivery_status = BootstrapDeliveryStatus::Removed;
+                        self.store
+                            .save(record.clone())
+                            .map_err(|error| ProviderError::Unavailable(error.0))?;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        match self.provider.stop(&record.id) {
             Ok(()) | Err(ProviderError::NotFound) => {}
             Err(error) => return Err(error),
         }
-        match self.provider.destroy(id) {
+        match self.provider.destroy(&record.id) {
             Ok(()) | Err(ProviderError::NotFound) => Ok(()),
             Err(error) => Err(error),
         }
     }
+}
+
+fn now_epoch_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
 }
 
 fn store_failure<T>(causation_id: String, error: StoreError) -> OperationResult<T> {

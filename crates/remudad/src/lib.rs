@@ -7,6 +7,7 @@ mod mock;
 mod server;
 mod store;
 mod tart;
+mod token;
 mod workspace;
 
 pub use daemon::{Daemon, WorkspaceAccessError};

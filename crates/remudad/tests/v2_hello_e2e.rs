@@ -46,6 +46,7 @@ fn hello_negotiates_v2_without_creating_a_session() {
         "Hello",
         "Doctor",
         "StartSession",
+        "AttachSession",
         "InspectSessions",
         "StopSession",
     ] {
