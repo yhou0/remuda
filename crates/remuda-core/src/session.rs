@@ -1,4 +1,5 @@
-use crate::{CapabilitySet, ValidationError, WorkspaceRoot};
+use crate::{BootstrapMetadata, BootstrapSecret, CapabilitySet, ValidationError, WorkspaceRoot};
+use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -103,6 +104,94 @@ impl fmt::Display for AttemptId {
     }
 }
 
+/// An opaque, 256-bit credential authorizing one workload attachment.
+///
+/// The daemon creates this value from its operating system CSPRNG before it accepts a session.
+/// It is intentionally not `Display` so diagnostic output cannot accidentally disclose it.
+#[derive(Clone, Eq, PartialEq)]
+pub struct AttachToken(String);
+
+impl AttachToken {
+    /// Creates a token from exactly 32 random bytes supplied by the daemon.
+    #[must_use]
+    pub fn from_random_bytes(bytes: [u8; 32]) -> Self {
+        let mut value = String::with_capacity(64);
+        for byte in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(value, "{byte:02x}");
+        }
+        Self(value)
+    }
+
+    /// Parses the wire and persistence representation of a 256-bit token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValidationError::InvalidAttachToken`] unless the value is exactly 64 lowercase
+    /// hexadecimal characters.
+    pub fn parse(value: impl Into<String>) -> Result<Self, ValidationError> {
+        let value = value.into();
+        if value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        {
+            Ok(Self(value))
+        } else {
+            Err(ValidationError::InvalidAttachToken)
+        }
+    }
+
+    /// Returns the opaque representation for the authenticated wire response or private store.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns a non-secret verifier suitable for durable storage.
+    #[must_use]
+    pub fn verifier(&self) -> AttachTokenHash {
+        let mut digest = Sha256::new();
+        digest.update(self.0.as_bytes());
+        AttachTokenHash(digest.finalize().into())
+    }
+}
+
+impl fmt::Debug for AttachToken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AttachToken([REDACTED])")
+    }
+}
+
+/// Non-secret SHA-256 verifier of an [`AttachToken`] persisted with a session record.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachTokenHash([u8; 32]);
+
+impl AttachTokenHash {
+    /// Creates a verifier from one raw SHA-256 output after persistence decoding.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the fixed-length raw SHA-256 output for private durable encoding.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Compares a presented credential's derived verifier without an early byte mismatch exit.
+    #[must_use]
+    pub fn matches(&self, candidate: &AttachToken) -> bool {
+        let candidate = candidate.verifier();
+        let mut mismatch = 0_u8;
+        for (expected, received) in self.0.iter().zip(candidate.0.iter()) {
+            mismatch |= expected ^ received;
+        }
+        mismatch == 0
+    }
+}
+
 /// An immutable request accepted by the host-local admission owner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSpec {
@@ -118,6 +207,8 @@ pub struct SessionSpec {
     pub workspace_root: Option<WorkspaceRoot>,
     /// Allows a future provider to move work after interruption.
     pub relocatable: bool,
+    /// One opaque, non-persistent bootstrap payload for the private guest delivery seam.
+    pub bootstrap: Option<BootstrapSecret>,
 }
 
 impl SessionSpec {
@@ -141,14 +232,24 @@ impl SessionSpec {
     #[must_use]
     pub fn fingerprint(&self) -> String {
         format!(
-            "attempt={}\nimage={}\ncapabilities={}\nworkspace_root={}\nrelocatable={}",
+            "attempt={}\nimage={}\ncapabilities={}\nworkspace_root={}\nrelocatable={}\nbootstrap={}",
             self.attempt_id,
             self.image_digest,
             self.required_capabilities.canonical_description(),
             self.workspace_root
                 .as_ref()
                 .map_or_else(|| "-".to_owned(), ToString::to_string),
-            self.relocatable
+            self.relocatable,
+            self.bootstrap.as_ref().map_or_else(
+                || "-".to_owned(),
+                |bootstrap| {
+                    let metadata = bootstrap.metadata();
+                    format!(
+                        "id={}\nexpiry={}\nguest_path={}",
+                        metadata.id, metadata.expires_at_epoch_ms, metadata.guest_path
+                    )
+                }
+            )
         )
     }
 }
@@ -228,13 +329,13 @@ impl SessionPhase {
                 Self::Running | Self::Stopping | Self::Failed
             ) | (
                 Self::Running,
-                Self::Draining | Self::Stopping | Self::Failed
+                Self::Attaching | Self::Draining | Self::Stopping | Self::Failed
             ) | (
                 Self::Draining,
                 Self::Relocating | Self::Evicted | Self::Stopping
             ) | (
                 Self::Relocating,
-                Self::Running | Self::Evicted | Self::Failed
+                Self::Running | Self::Evicted | Self::Stopping | Self::Failed
             ) | (Self::Stopping, Self::Destroyed | Self::Failed)
         )
     }
@@ -300,6 +401,10 @@ pub struct SessionRecord {
     pub guest_cwd: Option<String>,
     /// Host workspace root granted to this session, if any.
     pub workspace_root: Option<WorkspaceRoot>,
+    /// Non-secret verifier of the credential required by `AttachSession`.
+    pub attach_token_hash: AttachTokenHash,
+    /// Non-secret bootstrap metadata and delivery state; payload bytes are never durable.
+    pub bootstrap: Option<BootstrapMetadata>,
     /// An opaque correlation key propagated in events and typed results.
     pub causation_id: String,
 }

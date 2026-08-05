@@ -1,4 +1,8 @@
-use crate::{CapabilitySet, SessionId, SessionPhase, SessionSpec};
+use crate::{
+    AbsoluteGuestPath, AttemptId, BootstrapMetadata, BootstrapSecret, CapabilitySet, SessionId,
+    SessionPhase, SessionSpec,
+};
+use std::os::unix::net::UnixStream;
 
 /// A non-secret provider readiness check.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -83,6 +87,52 @@ pub trait Provider: Send + Sync {
     ///
     /// Returns provider-specific event polling failures.
     fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError>;
+    /// Opens a workload stream after the provider has proved the exact immutable attempt it owns.
+    ///
+    /// The returned producer identity is checked by the daemon before any client bytes are
+    /// bridged. Providers that do not expose a workload transport return `Unsupported`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::Unsupported`] by default.
+    fn attach(
+        &self,
+        _id: &SessionId,
+        _attempt_id: &AttemptId,
+    ) -> Result<ProviderAttachment, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
+    /// Delivers one opaque bootstrap payload over a provider-private guest channel.
+    ///
+    /// Implementations must neither retain the payload nor place it in provider state, command
+    /// arguments, ordinary environment variables, or diagnostic evidence.  The acknowledgement
+    /// repeats only non-secret metadata and is checked by the daemon before it becomes durable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::Unsupported`] when the provider has no private delivery channel.
+    fn deliver_bootstrap(
+        &self,
+        _id: &SessionId,
+        _secret: &BootstrapSecret,
+    ) -> Result<BootstrapDelivery, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
+    /// Removes one previously delivered bootstrap target during cleanup.
+    ///
+    /// The daemon supplies only non-secret metadata. Repeating the operation must be safe.
+    ///
+    /// # Errors
+    ///
+    /// Providers without a delivery channel use the default no-op so a failed bootstrap attempt
+    /// can still converge through normal resource destruction.
+    fn remove_bootstrap(
+        &self,
+        _id: &SessionId,
+        _metadata: &BootstrapMetadata,
+    ) -> Result<(), ProviderError> {
+        Ok(())
+    }
     /// Captures provider state when supported by its capabilities.
     ///
     /// # Errors
@@ -98,6 +148,33 @@ pub trait Provider: Send + Sync {
     /// Returns [`ProviderError::Unsupported`] when unavailable or a provider-specific restore failure.
     fn restore(&self, _checkpoint: &Checkpoint) -> Result<CreatedSession, ProviderError> {
         Err(ProviderError::Unsupported)
+    }
+}
+
+/// Provider acknowledgement for a private bootstrap write, excluding all payload bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BootstrapDelivery {
+    /// External credential reference acknowledged by the provider.
+    pub id: String,
+    /// Exact guest-private target acknowledged by the provider.
+    pub guest_path: AbsoluteGuestPath,
+}
+
+/// Provider-owned duplex stream and identity proof for one workload attachment.
+pub struct ProviderAttachment {
+    /// Immutable attempt identity asserted by the provider before the daemon bridges bytes.
+    pub attempt_id: AttemptId,
+    /// Local full-duplex workload transport.
+    pub stream: UnixStream,
+}
+
+impl std::fmt::Debug for ProviderAttachment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderAttachment")
+            .field("attempt_id", &self.attempt_id)
+            .field("stream", &"[REDACTED LOCAL STREAM]")
+            .finish()
     }
 }
 

@@ -9,6 +9,16 @@ pub enum ValidationError {
     InvalidSessionId,
     /// An immutable caller attempt identifier was malformed.
     InvalidAttemptId,
+    /// The attach credential is not exactly 256 bits of lowercase hexadecimal text.
+    InvalidAttachToken,
+    /// A bootstrap reference identifier was malformed.
+    InvalidBootstrapId,
+    /// A bootstrap payload had no usable expiry timestamp.
+    InvalidBootstrapExpiry,
+    /// A bootstrap target was not a normalized, private absolute guest path.
+    InvalidBootstrapGuestPath,
+    /// A bootstrap payload was empty or exceeded its fixed input limit.
+    InvalidBootstrapPayload,
     /// An idempotency key was empty, too long, or unsafe for durable storage.
     InvalidIdempotencyKey,
     /// A host-workspace relative path was empty, absolute, or contained an unsafe component.
@@ -25,6 +35,11 @@ impl fmt::Display for ValidationError {
             }
             Self::InvalidSessionId => formatter.write_str("invalid session identifier"),
             Self::InvalidAttemptId => formatter.write_str("invalid immutable attempt identifier"),
+            Self::InvalidAttachToken => formatter.write_str("invalid attach credential"),
+            Self::InvalidBootstrapId => formatter.write_str("invalid bootstrap identifier"),
+            Self::InvalidBootstrapExpiry => formatter.write_str("invalid bootstrap expiry"),
+            Self::InvalidBootstrapGuestPath => formatter.write_str("invalid bootstrap guest path"),
+            Self::InvalidBootstrapPayload => formatter.write_str("invalid bootstrap payload"),
             Self::InvalidIdempotencyKey => formatter.write_str("invalid idempotency key"),
             Self::InvalidWorkspacePath => formatter.write_str("invalid relative workspace path"),
             Self::InvalidWorkspaceRoot => formatter.write_str("invalid absolute workspace root"),

@@ -2,20 +2,26 @@
 
 #![forbid(unsafe_code)]
 
+mod bootstrap;
 mod capability;
 mod error;
 mod provider;
 mod session;
 mod workspace;
 
+pub use bootstrap::{
+    AbsoluteGuestPath, BootstrapDeliveryStatus, BootstrapMetadata, BootstrapSecret,
+    MAX_BOOTSTRAP_SECRET_BYTES, SecretBytes,
+};
 pub use capability::{CapabilitySet, Durability, Isolation};
 pub use error::ValidationError;
 pub use provider::{
-    Checkpoint, CreatedSession, DoctorCheck, Provider, ProviderError, ProviderEvent,
-    ProviderSession,
+    BootstrapDelivery, Checkpoint, CreatedSession, DoctorCheck, Provider, ProviderAttachment,
+    ProviderError, ProviderEvent, ProviderSession,
 };
 pub use session::{
-    AttemptId, FailureClass, OperationResult, SessionId, SessionPhase, SessionRecord, SessionSpec,
+    AttachToken, AttachTokenHash, AttemptId, FailureClass, OperationResult, SessionId,
+    SessionPhase, SessionRecord, SessionSpec,
 };
 pub use workspace::{WorkspacePath, WorkspaceRoot};
 
@@ -41,6 +47,7 @@ mod tests {
             required_capabilities: CapabilitySet::new(),
             workspace_root: None,
             relocatable: false,
+            bootstrap: None,
         };
         assert_eq!(spec.validate(), Err(ValidationError::MutableImageReference));
     }
@@ -49,5 +56,20 @@ mod tests {
     fn terminal_sessions_have_no_outgoing_edges() {
         assert!(!SessionPhase::Destroyed.can_transition_to(SessionPhase::Running));
         assert!(SessionPhase::Stopping.can_transition_to(SessionPhase::Destroyed));
+    }
+
+    #[test]
+    fn relocation_can_be_cancelled_by_the_same_stop_compensation_path() {
+        assert!(SessionPhase::Relocating.can_transition_to(SessionPhase::Stopping));
+    }
+
+    #[test]
+    fn attach_tokens_require_exact_lowercase_hex_and_redact_debug_output() {
+        let token = AttachToken::from_random_bytes([0xab; 32]);
+
+        assert!(AttachToken::parse(token.as_str()).is_ok());
+        assert!(AttachToken::parse("A".repeat(64)).is_err());
+        assert!(!format!("{token:?}").contains(token.as_str()));
+        assert!(token.verifier().matches(&token));
     }
 }
