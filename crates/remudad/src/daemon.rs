@@ -399,7 +399,7 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             stream,
         } = match self
             .provider
-            .attach(id, attempt_id, record.durable_launch.as_ref())
+            .attach(id, attempt_id, record.durable_launch.as_ref(), token)
         {
             Ok(attachment) => attachment,
             Err(error) => return self.abort_attach(record, causation_id, provider_evidence(error)),

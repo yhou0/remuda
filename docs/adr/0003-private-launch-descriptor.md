@@ -30,15 +30,21 @@ identity acknowledgement before any application byte is forwarded.
 
 Descriptor and bootstrap values are private implementation data: diagnostics redact them, durable
 state never contains bootstrap bytes, and the descriptor is not a public Remuda wire message.
-Subsequent attachment will target the relay endpoint selected by the guest relay rather than invoke
-the workload again.
+Subsequent attachment invokes the fixed trusted guest entrypoint
+`/usr/local/libexec/remuda-relay attach`, never the workload argv. The provider writes one bounded
+4-byte-length-prefixed canonical JSON frame containing the session ID, attempt ID, and raw
+session-scoped attach bearer over that private stdio transport. The relay compares the bearer to
+the descriptor's SHA-256 verifier and must return the exact bounded
+`REMUDA_RELAY_ATTACHED v1 <session> <attempt>` acknowledgement before application bytes flow.
+The raw bearer is neither durable nor placed in argv, environment, public protocol data, or
+diagnostics.
 
 ## Consequences
 
-The initial R1 implementation provides only the validated domain model and redaction boundary.
-It does not yet encode frames, change Tart's public process invocation, or claim guest/physical
-delivery. LD-03 must supply the closed canonical JSON/framing implementation and its malformed
-input tests; LD-05 must prove provider delivery and compensation.
+The current L2 host/fake-Tart implementation encodes the bootstrap and attach frames, calls the
+two fixed entrypoints, and requires the exact acknowledgements before bridging bytes. It does not
+yet claim that a production image implements the relay reader, bearer verification, stable socket,
+reconnect, or physical delivery. Those remain LD-05/GR work with physical evidence.
 
 The fixed 64 KiB cap makes guest reads bounded and leaves the public control-frame limit
 independent. A future descriptor shape requires an explicit compatibility decision rather than an

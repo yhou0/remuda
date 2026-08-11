@@ -14,8 +14,9 @@ transport or starts a second workload.
 The request fingerprint includes the workload, but earlier implementation held normalized argv only
 in `TartProvider.workloads`; provider memory was a hidden second authority and disappeared on
 restart. Tart attachment now receives the durable launch record from the daemon and the provider
-map has been removed. The remaining boundary is relay lifecycle: direct attach execution has not
-yet become the stable one-workload relay required for reconnect/restart semantics.
+map has been removed. Declared attachment calls only the fixed relay entrypoint rather than
+re-executing durable workload argv. The remaining boundary is production relay lifecycle,
+including persistent endpoint and restart reconciliation semantics.
 
 ## Proposed `sessions.v6` additions
 
@@ -116,8 +117,8 @@ that phase. A provider or guest observation never overwrites immutable workload 
 5. crash injection at every save edge.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
    **Implemented at L1 for Tart attachment:** the daemon passes the durable launch to the provider,
-   which reconstructs exact argv from it after provider recreation and rejects a mismatched guest
-   workspace before invoking Tart. Relay-based single-workload attach/restart is still GR-04 work.
+   which validates the durable workspace before invoking Tart. Declared attach now uses only the
+   fixed relay entrypoint, but guest-side relay state and restart reconstruction are still GR-04 work.
 
 ## Required tests
 

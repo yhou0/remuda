@@ -1,4 +1,7 @@
-use crate::relay_bootstrap::deliver_descriptor_to;
+use crate::{
+    relay_attach::{RelayAttachRequest, deliver_and_read_ack},
+    relay_bootstrap::deliver_descriptor_to,
+};
 use remuda_core::{
     CapabilitySet, CreatedSession, DoctorCheck, Durability, Isolation, Provider, ProviderError,
     ProviderEvent, ProviderSession, RelayDescriptor, SessionId, SessionPhase, SessionSpec,
@@ -10,7 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -532,6 +535,7 @@ impl Provider for TartProvider {
         id: &SessionId,
         attempt_id: &remuda_core::AttemptId,
         launch: Option<&remuda_core::DurableLaunch>,
+        attach_token: &remuda_core::AttachToken,
     ) -> Result<remuda_core::ProviderAttachment, ProviderError> {
         let workload = workload_for_attachment(launch, &self.config.guest_cwd)?;
         if !self.exists(id)? {
@@ -545,12 +549,13 @@ impl Provider for TartProvider {
         // succeeds do we expose the long-lived opaque stream to the daemon.
         self.wait_for_guest_agent(&name)?;
         let declared_workload = workload.is_some();
-        let workload_arguments = workload.map_or_else(
-            || vec!["/bin/cat".to_owned()],
-            |workload| workload.argv().to_vec(),
-        );
         let mut exec_arguments = vec!["exec".to_owned(), "-i".to_owned(), name.clone()];
-        exec_arguments.extend(workload_arguments);
+        if declared_workload {
+            exec_arguments.push(RELAY_BOOTSTRAP_PATH.to_owned());
+            exec_arguments.push("attach".to_owned());
+        } else {
+            exec_arguments.push("/bin/cat".to_owned());
+        }
         let exec_arguments = exec_arguments
             .iter()
             .map(String::as_str)
@@ -567,10 +572,20 @@ impl Provider for TartProvider {
             .stdin
             .take()
             .ok_or_else(|| ProviderError::Unavailable("cannot capture Tart exec stdin".into()))?;
-        let child_stdout = child
+        let mut child_stdout = child
             .stdout
             .take()
             .ok_or_else(|| ProviderError::Unavailable("cannot capture Tart exec stdout".into()))?;
+        if declared_workload {
+            let request =
+                RelayAttachRequest::new(id.clone(), attempt_id.clone(), attach_token.clone());
+            if let Err(error) = deliver_and_read_ack(&mut child_stdin, &mut child_stdout, &request)
+            {
+                let _ = terminate_process_group(&mut child);
+                let _ = child.wait();
+                return Err(ProviderError::Unavailable(error.to_string()));
+            }
+        }
         let (client, provider) = UnixStream::pair().map_err(|error| {
             ProviderError::Unavailable(format!("cannot create Tart attach stream: {error}"))
         })?;
@@ -582,49 +597,10 @@ impl Provider for TartProvider {
             let _ = io::copy(&mut input, &mut child_stdin);
             drop(child_stdin);
         });
-        let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
-        let ready_session_id = id.clone();
-        let ready_attempt_id = attempt_id.clone();
         thread::spawn(move || {
-            let mut reader = std::io::BufReader::new(child_stdout);
-            if declared_workload {
-                let readiness = read_ready_line(&mut reader).and_then(|line| {
-                    validate_ready_line(&line, &ready_session_id, &ready_attempt_id)
-                });
-                let failed = readiness.is_err();
-                let _ = ready_sender.send(readiness);
-                if failed {
-                    return;
-                }
-            }
-            let _ = io::copy(&mut reader, &mut output);
+            let _ = io::copy(&mut child_stdout, &mut output);
             let _ = output.shutdown(std::net::Shutdown::Both);
         });
-        if declared_workload {
-            match ready_receiver.recv_timeout(self.config.command_timeout) {
-                Ok(Ok(())) => {}
-                Ok(Err(evidence)) => {
-                    let _ = terminate_process_group(&mut child);
-                    let _ = child.wait();
-                    return Err(ProviderError::Unavailable(evidence));
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let _ = terminate_process_group(&mut child);
-                    let _ = child.wait();
-                    return Err(ProviderError::Unavailable(format!(
-                        "workload readiness acknowledgement timed out after {} ms",
-                        self.config.command_timeout.as_millis()
-                    )));
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = terminate_process_group(&mut child);
-                    let _ = child.wait();
-                    return Err(ProviderError::Unavailable(
-                        "workload readiness channel closed before acknowledgement".into(),
-                    ));
-                }
-            }
-        }
         self.remember_attachment(id, child)?;
         Ok(remuda_core::ProviderAttachment {
             attempt_id: attempt_id.clone(),
@@ -651,50 +627,6 @@ fn workload_for_attachment(
             }
             Ok(Some(workload.clone()))
         }
-    }
-}
-
-const MAX_READY_LINE_BYTES: usize = 512;
-
-fn read_ready_line(reader: &mut impl Read) -> Result<String, String> {
-    let mut bytes = Vec::with_capacity(64);
-    let mut byte = [0_u8; 1];
-    loop {
-        let count = reader
-            .read(&mut byte)
-            .map_err(|error| format!("cannot read workload readiness acknowledgement: {error}"))?;
-        if count == 0 {
-            return Err("workload closed before readiness acknowledgement".into());
-        }
-        bytes.push(byte[0]);
-        if bytes.len() > MAX_READY_LINE_BYTES {
-            return Err("workload readiness acknowledgement exceeds 512 bytes".into());
-        }
-        if byte[0] == b'\n' {
-            return String::from_utf8(bytes)
-                .map_err(|_| "workload readiness acknowledgement is not UTF-8".into());
-        }
-    }
-}
-
-fn validate_ready_line(
-    line: &str,
-    session_id: &SessionId,
-    attempt_id: &remuda_core::AttemptId,
-) -> Result<(), String> {
-    let fields: Vec<_> = line.split_whitespace().collect();
-    if fields.len() == 4
-        && fields[0] == "REMUDA_READY"
-        && fields[1] == "v1"
-        && fields[2] == session_id.as_str()
-        && fields[3] == attempt_id.as_str()
-    {
-        Ok(())
-    } else {
-        Err(
-            "workload readiness acknowledgement did not match the requested session and attempt"
-                .into(),
-        )
     }
 }
 
@@ -870,6 +802,10 @@ mod tests {
             DurableLaunchStatus::NotStarted,
         )
         .expect("valid durable launch")
+    }
+
+    fn attach_token() -> remuda_core::AttachToken {
+        remuda_core::AttachToken::from_random_bytes([24; 32])
     }
 
     #[test]
@@ -1104,13 +1040,18 @@ case "$1" in
   list) printf '%s\n' remuda-ses_fake_tart ;;
   exec)
     if [ "$3" = "/usr/bin/true" ] || [ "$4" = "/usr/bin/true" ]; then exit 0; fi
-    if [ "$4" = "/usr/local/libexec/remuda-relay" ]; then
+    if [ "$4" = "/usr/local/libexec/remuda-relay" ] && [ "$5" = "bootstrap" ]; then
       cat >/dev/null
       printf '%s\n' 'REMUDA_RELAY_READY v1 ses_fake_tart att-fake-tart'
       exit 0
     fi
-    printf '%s\n' 'REMUDA_READY v1 ses_fake_tart att-fake-tart'
-    cat
+    if [ "$4" = "/usr/local/libexec/remuda-relay" ] && [ "$5" = "attach" ]; then
+      set -- $(dd bs=1 count=4 2>/dev/null | od -An -tu1)
+      length=$(( $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 ))
+      dd bs=1 count="$length" of=/dev/null 2>/dev/null
+      printf '%s\n' 'REMUDA_RELAY_ATTACHED v1 ses_fake_tart att-fake-tart'
+      cat
+    fi
     ;;
   stop|delete) exit 0 ;;
 esac
@@ -1138,6 +1079,7 @@ esac
                 &session_id(),
                 &AttemptId::parse("att-fake-tart").expect("valid attempt"),
                 Some(&launch),
+                &attach_token(),
             )
             .expect("exact readiness acknowledgement opens the stream");
         let mut input = attachment.stream.try_clone().expect("clone stream");
@@ -1154,10 +1096,9 @@ esac
         provider
             .destroy(&session_id())
             .expect("cleanup workload fixture");
-        assert!(
-            fake.calls()
-                .contains("exec\n-i\nremuda-ses_fake_tart\n/usr/local/bin/remuda-fixture\n--\n")
-        );
+        assert!(fake.calls().contains(
+            "exec\n-i\nremuda-ses_fake_tart\n/usr/local/libexec/remuda-relay\nattach\n--\n"
+        ));
     }
 
     #[test]
@@ -1172,8 +1113,13 @@ case "$1" in
   list) printf '%s\n' remuda-ses_fake_tart ;;
   exec)
     if [ "$3" = "/usr/bin/true" ] || [ "$4" = "/usr/bin/true" ]; then exit 0; fi
-    printf '%s\n' 'REMUDA_READY v1 ses_fake_tart att-fake-tart'
-    cat
+    if [ "$4" = "/usr/local/libexec/remuda-relay" ] && [ "$5" = "attach" ]; then
+      set -- $(dd bs=1 count=4 2>/dev/null | od -An -tu1)
+      length=$(( $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 ))
+      dd bs=1 count="$length" of=/dev/null 2>/dev/null
+      printf '%s\n' 'REMUDA_RELAY_ATTACHED v1 ses_fake_tart att-fake-tart'
+      cat
+    fi
     ;;
 esac
 "#,
@@ -1196,12 +1142,13 @@ esac
                 &session_id(),
                 &AttemptId::parse("att-fake-tart").expect("valid attempt"),
                 Some(&launch),
+                &attach_token(),
             )
             .expect("durable launch opens attachment after provider recreation");
         drop(attachment);
 
         assert!(fake.calls().contains(
-            "exec\n-i\nremuda-ses_fake_tart\n/usr/local/bin/remuda-fixture\n--once\n--\n"
+            "exec\n-i\nremuda-ses_fake_tart\n/usr/local/libexec/remuda-relay\nattach\n--\n"
         ));
     }
 
@@ -1229,6 +1176,7 @@ esac
                 &session_id(),
                 &AttemptId::parse("att-fake-tart").expect("valid attempt"),
                 Some(&launch),
+                &attach_token(),
             ),
             Err(ProviderError::InvalidRequest(evidence)) if evidence.contains("workspace")
         ));
@@ -1245,13 +1193,18 @@ case "$1" in
   list) printf '%s\n' remuda-ses_fake_tart ;;
   exec)
     if [ "$3" = "/usr/bin/true" ] || [ "$4" = "/usr/bin/true" ]; then exit 0; fi
-    if [ "$4" = "/usr/local/libexec/remuda-relay" ]; then
+    if [ "$4" = "/usr/local/libexec/remuda-relay" ] && [ "$5" = "bootstrap" ]; then
       cat >/dev/null
       printf '%s\n' 'REMUDA_RELAY_READY v1 ses_fake_tart att-fake-tart'
       exit 0
     fi
-    printf '%s\n' 'REMUDA_READY v1 ses_other att-fake-tart'
-    sleep 5
+    if [ "$4" = "/usr/local/libexec/remuda-relay" ] && [ "$5" = "attach" ]; then
+      set -- $(dd bs=1 count=4 2>/dev/null | od -An -tu1)
+      length=$(( $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 ))
+      dd bs=1 count="$length" of=/dev/null 2>/dev/null
+      printf '%s\n' 'REMUDA_RELAY_ATTACHED v1 ses_other att-fake-tart'
+      sleep 5
+    fi
     ;;
   stop|delete) exit 0 ;;
 esac
@@ -1278,6 +1231,7 @@ esac
                 &session_id(),
                 &AttemptId::parse("att-fake-tart").expect("valid attempt"),
                 Some(&launch),
+                &attach_token(),
             )
             .expect_err("mismatched readiness identity must fail closed");
         assert!(

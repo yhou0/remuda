@@ -122,12 +122,15 @@ Schema decisions:
 4. Fake relay process proving exact prelude consumption and byte separation. **Implemented at L2:**
    an independent Unix-socket relay receives one frame, observes host input half-close, and must
    return the exact bounded session/attempt acknowledgement before application bytes are exposed.
-5. Tart provider composition and compensation. **Implemented at fake-Tart L2 for bootstrap:**
+5. Tart provider composition and compensation. **Implemented at fake-Tart L2 for bootstrap and
+   attach admission:**
    after guest-agent readiness, Tart invokes only the fixed relay bootstrap entrypoint, sends the
    private descriptor over piped stdin, closes that stdin, requires the exact acknowledgement, and
    retains only a relay-child cleanup handle. The daemon persists `starting` before create and
-   `ready` only when Tart reports the acknowledgement. Stable relay-endpoint attach, injected
-   cleanup failure, and physical proof remain open.
+   `ready` only when Tart reports the acknowledgement. A declared attach invokes only the fixed
+   relay `attach` entrypoint, sends its bounded private raw-bearer proof on stdin, and requires an
+   exact session/attempt acknowledgement before bridging application bytes. Guest-side verification,
+   stable relay endpoint/reconnect, injected cleanup failure, and physical proof remain open.
 6. Physical image implementation and seeded-secret scan.
 
 ## Required tests
@@ -150,8 +153,9 @@ separation, argv preservation, Debug/log redaction, permissions, replay, and cle
   preservation; see the [relay receipt](../../../evaluation-receipts/2026-08-11-r1-relay-bootstrap-l2.md).
 - L2 fake Tart: declared Tart create uses the fixed `/usr/local/libexec/remuda-relay bootstrap`
   command, receives the exact relay acknowledgement, and causes durable `starting`/`ready`
-  transitions. See the [composition receipt](../../../evaluation-receipts/2026-08-11-ld05-tart-relay-bootstrap-l2.md).
-- Not yet claimed: physical guest proof, stable relay-endpoint attachment, replay/reconnect
+  transitions. Declared attach uses the separate fixed `attach` entrypoint and its exact private
+  acknowledgement before byte bridging; see the [private attach receipt](../../../evaluation-receipts/2026-08-11-gr03-private-relay-attach-l2.md).
+- Not yet claimed: guest-side bearer verification, physical guest proof, stable relay-endpoint attachment, replay/reconnect
   semantics, injected cleanup failures, or L3 evidence.
 
 ## Acceptance gate

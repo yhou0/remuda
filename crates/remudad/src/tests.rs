@@ -353,6 +353,7 @@ impl Provider for WrongAckProvider {
         _id: &SessionId,
         _attempt_id: &AttemptId,
         _launch: Option<&remuda_core::DurableLaunch>,
+        _attach_token: &AttachToken,
     ) -> Result<ProviderAttachment, ProviderError> {
         let (stream, peer) = UnixStream::pair()
             .map_err(|error| ProviderError::Unavailable(format!("test stream: {error}")))?;
@@ -432,8 +433,9 @@ impl Provider for BootstrapFailureProvider {
         id: &SessionId,
         attempt_id: &AttemptId,
         launch: Option<&remuda_core::DurableLaunch>,
+        attach_token: &AttachToken,
     ) -> Result<ProviderAttachment, ProviderError> {
-        self.0.attach(id, attempt_id, launch)
+        self.0.attach(id, attempt_id, launch, attach_token)
     }
 
     fn deliver_bootstrap(
@@ -537,8 +539,9 @@ impl Provider for WrongBootstrapAcknowledgementProvider {
         id: &SessionId,
         attempt_id: &AttemptId,
         launch: Option<&remuda_core::DurableLaunch>,
+        attach_token: &AttachToken,
     ) -> Result<ProviderAttachment, ProviderError> {
-        self.0.attach(id, attempt_id, launch)
+        self.0.attach(id, attempt_id, launch, attach_token)
     }
 
     fn deliver_bootstrap(
