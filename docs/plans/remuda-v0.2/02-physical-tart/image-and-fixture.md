@@ -1,7 +1,8 @@
 # Tart guest image and fixture plan
 
 Status: started — IMG-02 fixture source implemented at L0; image recipe/build and physical proof
-remain planned
+remain planned. Current host preflight (2026-08-11) finds Tart healthy but only 29 GiB free beside
+a 50 GiB cached base image, so no safe clone/build is authorized on this volume.
 
 ## Goal
 
@@ -33,6 +34,15 @@ Not required for the first fixture:
 
 The first physical fixture should stay small enough to rebuild and cache routinely. A later Attacca
 canary image may layer Codex/Xcode requirements on the proven relay contract.
+
+### Current physical capacity gate (2026-08-11)
+
+The host is arm64 macOS with Tart 2.34.0 and its provider Doctor passes. Its only cached candidate
+is `ghcr.io/cirruslabs/macos-tahoe-base@sha256:a8e1…b435c`, reported by Tart as 50 GiB; the active
+volume has 29 GiB free (97% used). A clone or image build can therefore exhaust the volume and is
+not attempted. Continue physical IMG/PT work only after an operator supplies enough dedicated
+space or approves a compatible, smaller digest-pinned base image. This is a capacity observation,
+not an image compatibility or workload success claim.
 
 ## Deterministic fixture workload
 
