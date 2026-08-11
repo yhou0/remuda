@@ -113,8 +113,9 @@ that phase. A provider or guest observation never overwrites immutable workload 
    attempt, or idempotency identities instead of selecting an arbitrary record; both file and
    memory stores reject mutation of attempt, idempotency key, request fingerprint, workspace
    authority, or durable launch facts. The daemon now queries session and idempotency identity
-   through the store boundary; native file lookup exists for session IDs, while durable
-   attempt/idempotency indexes and a bounded public lookup API remain open.
+   through the store boundary. Even compatibility stores that use the trait defaults now reject an
+   ambiguous exact lookup. Native durable attempt/idempotency indexes and a bounded public lookup
+   API remain open.
 5. crash injection at every save edge.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
    **Implemented at L1 for Tart attachment:** the daemon passes the durable launch to the provider,
@@ -136,11 +137,12 @@ to `/bin/cat`.
   `durable_launch: None` and its attach verifier. A v5 fingerprint that declares a workload is
   rejected without parsing its argv. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, and stale-temporary removal on restart.
-- L1: `cargo test --workspace` passes 176 tests across 21 suites after the store migration,
+- L1: `cargo test --workspace` passes 177 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
-  rewritten records.
+  rewritten records. Compatibility stores using default session/attempt/idempotency lookup also
+  fail closed when their `all` result is ambiguous.
 - L1: StartSession replay/conflict asks the store for the exact idempotency key before capacity
   enumeration; stop, attach, and workspace authority operations ask it for the exact session ID.
   Compatibility test stores retain correct default implementations; a durable idempotency/attempt

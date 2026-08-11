@@ -24,7 +24,11 @@ pub trait SessionStore: Send + Sync {
     ///
     /// Returns an error when the store cannot be read.
     fn get(&self, id: &SessionId) -> Result<Option<SessionRecord>, StoreError> {
-        Ok(self.all()?.into_iter().find(|record| &record.id == id))
+        exact_record(
+            self.all()?,
+            |record| &record.id == id,
+            "ambiguous exact session identity",
+        )
     }
     /// Returns at most one record for an immutable caller attempt identity.
     ///
@@ -32,10 +36,11 @@ pub trait SessionStore: Send + Sync {
     ///
     /// Returns an error when the store cannot be read.
     fn get_by_attempt(&self, attempt_id: &AttemptId) -> Result<Option<SessionRecord>, StoreError> {
-        Ok(self
-            .all()?
-            .into_iter()
-            .find(|record| &record.attempt_id == attempt_id))
+        exact_record(
+            self.all()?,
+            |record| &record.attempt_id == attempt_id,
+            "ambiguous exact attempt identity",
+        )
     }
     /// Returns at most one record for an immutable idempotency key.
     ///
@@ -43,10 +48,11 @@ pub trait SessionStore: Send + Sync {
     ///
     /// Returns an error when the store cannot be read.
     fn get_by_idempotency(&self, key: &str) -> Result<Option<SessionRecord>, StoreError> {
-        Ok(self
-            .all()?
-            .into_iter()
-            .find(|record| record.idempotency_key == key))
+        exact_record(
+            self.all()?,
+            |record| record.idempotency_key == key,
+            "ambiguous exact idempotency identity",
+        )
     }
     /// Atomically inserts a new immutable session attempt.
     ///
@@ -60,6 +66,19 @@ pub trait SessionStore: Send + Sync {
     ///
     /// Returns an error when persistence fails.
     fn save(&self, record: SessionRecord) -> Result<(), StoreError>;
+}
+
+fn exact_record(
+    records: Vec<SessionRecord>,
+    matches: impl Fn(&SessionRecord) -> bool,
+    ambiguity: &'static str,
+) -> Result<Option<SessionRecord>, StoreError> {
+    let mut matches = records.into_iter().filter(matches);
+    let record = matches.next();
+    if matches.next().is_some() {
+        return Err(StoreError(ambiguity.into()));
+    }
+    Ok(record)
 }
 
 /// Persistence failure that never includes credentials or payload data.
@@ -108,3 +127,61 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remuda_core::{AttachToken, SessionPhase};
+
+    struct DuplicateCompatibilityStore(SessionRecord);
+
+    impl SessionStore for DuplicateCompatibilityStore {
+        fn all(&self) -> Result<Vec<SessionRecord>, StoreError> {
+            Ok(vec![self.0.clone(), self.0.clone()])
+        }
+
+        fn insert(&self, _record: SessionRecord) -> Result<(), StoreError> {
+            unreachable!("lookup-only test store")
+        }
+
+        fn save(&self, _record: SessionRecord) -> Result<(), StoreError> {
+            unreachable!("lookup-only test store")
+        }
+    }
+
+    fn record() -> SessionRecord {
+        SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-duplicate-compatibility".into(),
+            request_fingerprint: "duplicate-compatibility".into(),
+            phase: SessionPhase::Accepted,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: AttachToken::from_random_bytes([26; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "duplicate-compatibility".into(),
+        }
+    }
+
+    #[test]
+    fn default_exact_lookups_fail_closed_when_a_compatibility_store_is_ambiguous() {
+        let record = record();
+        let store = DuplicateCompatibilityStore(record.clone());
+
+        assert_eq!(
+            store.get(&record.id),
+            Err(StoreError("ambiguous exact session identity".into()))
+        );
+        assert_eq!(
+            store.get_by_attempt(&record.attempt_id),
+            Err(StoreError("ambiguous exact attempt identity".into()))
+        );
+        assert_eq!(
+            store.get_by_idempotency(&record.idempotency_key),
+            Err(StoreError("ambiguous exact idempotency identity".into()))
+        );
+    }
+}
