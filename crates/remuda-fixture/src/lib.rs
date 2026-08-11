@@ -336,7 +336,11 @@ mod tests {
 
     #[test]
     fn workspace_write_is_confined_and_returns_the_exact_digest() {
-        let root = std::env::temp_dir().join(format!("remuda-fixture-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "remuda-fixture-{}-{}",
+            std::process::id(),
+            process_nonce()
+        ));
         fs::create_dir(&root).expect("create workspace root");
         fs::create_dir(root.join("artifacts")).expect("create workspace child");
         let fixture = fixture(Some(root.clone()));
@@ -359,6 +363,47 @@ mod tests {
             b"bytes\0\xff"
         );
         fs::remove_dir_all(root).expect("remove temporary workspace root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_write_refuses_unavailable_and_symlinked_paths() {
+        use std::os::unix::fs::symlink;
+
+        let unavailable = fixture(None);
+        assert_eq!(
+            unavailable.handle(b"WRITE\0artifact.bin\0bytes"),
+            Err(FixtureError::WorkspaceUnavailable)
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "remuda-fixture-{}-{}",
+            std::process::id(),
+            process_nonce()
+        ));
+        let outside = std::env::temp_dir().join(format!(
+            "remuda-fixture-outside-{}-{}",
+            std::process::id(),
+            process_nonce()
+        ));
+        fs::create_dir(&root).expect("create workspace root");
+        fs::create_dir(&outside).expect("create outside directory");
+        symlink(&outside, root.join("linked")).expect("create unsafe workspace link");
+        let fixture = fixture(Some(root.clone()));
+        assert_eq!(
+            fixture.handle(b"WRITE\0linked/escape.bin\0bytes"),
+            Err(FixtureError::UnsafeWorkspacePath)
+        );
+        assert_eq!(
+            fixture.handle(b"WRITE\0linked\0bytes"),
+            Err(FixtureError::UnsafeWorkspacePath)
+        );
+        assert!(
+            !outside.join("escape.bin").exists(),
+            "fixture must not follow the workspace symlink"
+        );
+        fs::remove_dir_all(root).expect("remove temporary workspace root");
+        fs::remove_dir_all(outside).expect("remove temporary outside directory");
     }
 
     #[test]
