@@ -13,13 +13,13 @@ Status: active
 | DEC-005 | Conformance fixtures precede a general SDK. | Keeps the protocol usable across languages without premature maintenance promises. | Two real consumers require the same typed API. |
 | DEC-006 | Rollback changes only new dispatch. | A side-effected attempt cannot safely change daemon/host owner. | Never without an explicit migration protocol. |
 | DEC-101 | A fixed guest `remuda-relay` consumes one 4-byte length-framed private stdin descriptor, capped at 65,536 payload bytes. | Keeps launch identity and bootstrap data out of public argv/environment and gives the guest a bounded, unambiguous prelude. | Only after L2/L3 delivery, cleanup, and redaction evidence shows the boundary is inadequate. |
+| DEC-103 | A guest Unix-socket relay owns one workload state machine per immutable session/attempt. | Makes detach/reconnect and daemon restart inspection distinct from workload launch. | Only after a physical profile proves a different endpoint is necessary without weakening ownership or confinement. |
 
 ## Recommended decisions awaiting implementation proof
 
 | ID | Decision | Alternatives considered | Proof required before acceptance |
 |---|---|---|---|
 | DEC-102 | Store normalized workload and relay metadata in `sessions.v6`. | fingerprint-only reconstruction; provider-local side database | migration and crash matrix proving one lifecycle SoT |
-| DEC-103 | Use a guest Unix socket as the stable relay endpoint. | new workload per attach; TCP listener; host-only child process | same-process reconnect and guest restart-loss tests |
 | DEC-104 | Use identical StartSession replay as primary response-loss recovery and exact lookup as fallback. | list-all and search; deterministic session ID | concurrent replay and bounded lookup tests |
 | DEC-105 | Advertise protocol capability IDs plus build artifact digest in Hello/Doctor. | version only; Attacca-specific feature probe | old/new compatibility fixtures and safe diagnostic bounds |
 

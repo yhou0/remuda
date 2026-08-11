@@ -7,6 +7,7 @@ mod capability;
 mod error;
 mod launch_descriptor;
 mod provider;
+mod relay;
 mod session;
 mod workload;
 mod workspace;
@@ -25,6 +26,7 @@ pub use provider::{
     BootstrapDelivery, Checkpoint, CreatedSession, DoctorCheck, Provider, ProviderAttachment,
     ProviderError, ProviderEvent, ProviderSession,
 };
+pub use relay::GuestRelayPhase;
 pub use session::{
     AttachToken, AttachTokenHash, AttemptId, FailureClass, OperationResult, SessionId,
     SessionPhase, SessionRecord, SessionSpec,

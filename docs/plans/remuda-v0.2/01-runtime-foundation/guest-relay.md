@@ -1,6 +1,6 @@
 # Guest single-workload relay plan
 
-Status: planned; DEC-103 recommended
+Status: active — GR-01 state model implemented at L0; GR-02 through GR-05 remain planned
 
 ## User guarantee
 
@@ -116,7 +116,9 @@ After daemon restart:
 
 ## Implementation slices
 
-1. relay protocol/state model and pure transition tests;
+1. relay protocol/state model and pure transition tests. **Implemented at L0:**
+   [ADR 0004](../../../adr/0004-guest-relay-single-workload-state-machine.md) and
+   `GuestRelayPhase` define every allowed transition and reject every undeclared edge.
 2. local Unix-socket relay fixture with deterministic child;
 3. provider fake-executable composition;
 4. durable inspect and restart reconciliation;
@@ -128,6 +130,13 @@ After daemon restart:
 GR-001 through GR-033 cover state transitions, single launch, identity conflicts, byte integrity,
 half-close, detach/reconnect, silence, output bounds, child exit, daemon restart, VM loss, stop retry,
 permissions, symlinks, and secret scans.
+
+### Current evidence (2026-08-11)
+
+- L0: `cargo test -p remuda-core relay` covers GR-001/GR-002's declared and undeclared
+  transitions. See the [state-model receipt](../../../evaluation-receipts/2026-08-11-gr01-relay-state-l0.md).
+- Not yet claimed: a child process, Unix socket permissions, duplicate-bootstrap handling,
+  attachment, reconnect, inspection, cleanup, or physical behavior.
 
 ## Acceptance gate
 

@@ -11,6 +11,8 @@ Status: active backlog — current increment R1; LD-01 and LD-02 have L0 impleme
 | LD-03 | implemented (L0) | Closed canonical JSON/base64 codec and exact 4-byte frame reader pass unit coverage. |
 | LD-04 | implemented (L0) | Descriptor/bootstrap/workload Debug output is redacted; seeded-marker scans pass in `remuda-core`. |
 | LD-05 | in progress | Fake relay L2 delivery/acknowledgement passes; compose it with the fixed Tart guest launcher after the relay lifecycle is available. |
+| GR-01 | implemented (L0) | ADR 0004 and exhaustive pure `GuestRelayPhase` transition tests define the one-child lifecycle. |
+| GR-02 | planned | Add the local Unix-socket relay fixture with deterministic child and duplicate-bootstrap guard. |
 
 LD-01/LD-02 do not satisfy the R1 exit gate: no L2 delivery, replay, cleanup, or physical evidence
 exists yet.
