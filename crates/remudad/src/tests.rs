@@ -234,6 +234,26 @@ fn an_idempotent_workspace_replay_returns_its_record_after_the_root_disappears()
 }
 
 #[test]
+fn reused_attempt_with_a_different_idempotency_key_is_rejected_before_provider_effects() {
+    let provider = MockProvider::default();
+    let daemon = Daemon::new(provider.clone(), MemoryStore::default(), 1);
+    let requested = spec();
+    let original = daemon
+        .request(&requested, "attempt-original")
+        .value
+        .expect("first attempt accepted");
+    let mut conflicting = requested;
+    conflicting.idempotency_key = "idem-same-attempt-different-key".into();
+
+    let result = daemon.request(&conflicting, "attempt-conflict");
+
+    assert_eq!(result.failure, Some(FailureClass::AuthorActionable));
+    assert!(result.evidence.contains("attempt ID is already bound"));
+    assert_eq!(provider.create_calls(), 1);
+    assert_eq!(daemon.sessions().expect("durable sessions"), vec![original]);
+}
+
+#[test]
 fn concurrent_distinct_starts_reserve_capacity_before_provider_creation() {
     let provider = MockProvider::default();
     let daemon = Arc::new(Daemon::new(provider.clone(), MemoryStore::default(), 1));

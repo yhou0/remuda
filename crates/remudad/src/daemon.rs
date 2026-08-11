@@ -128,6 +128,17 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 "idempotency key is already bound to a different immutable request",
             );
         }
+        let existing_attempt = match self.store.get_by_attempt(&spec.attempt_id) {
+            Ok(record) => record,
+            Err(error) => return store_failure(causation_id, error),
+        };
+        if existing_attempt.is_some() {
+            return OperationResult::failure(
+                FailureClass::AuthorActionable,
+                causation_id,
+                "attempt ID is already bound to a different immutable request",
+            );
+        }
         if let Some(workspace_root) = &spec.workspace_root {
             if let Err(error) = WorkspaceReader::open(workspace_root.as_path()) {
                 return OperationResult::failure(
