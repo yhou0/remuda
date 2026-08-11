@@ -102,7 +102,9 @@ that phase. A provider or guest observation never overwrites immutable workload 
 4. exact lookup indexes/API. **In progress at L1:** file decode rejects duplicate session,
    attempt, or idempotency identities instead of selecting an arbitrary record; both file and
    memory stores reject mutation of attempt, idempotency key, request fingerprint, workspace
-   authority, or durable launch facts. A bounded public lookup API/index remains open.
+   authority, or durable launch facts. The daemon now queries session and idempotency identity
+   through the store boundary; native file lookup exists for session IDs, while durable
+   attempt/idempotency indexes and a bounded public lookup API remain open.
 5. crash injection at every save edge.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
 
@@ -126,6 +128,9 @@ to `/bin/cat`.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
   rewritten records.
+- L1: StartSession replay/conflict asks the store for the exact idempotency key before capacity
+  enumeration, and session operations ask it for the exact session ID. Compatibility test stores
+  retain correct default implementations; a durable idempotency/attempt index is not claimed.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
   workload fixture, injected file/directory sync failures, restart reconciliation, or provider
   reconstruction.

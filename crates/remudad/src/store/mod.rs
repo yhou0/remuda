@@ -4,7 +4,7 @@ mod memory;
 pub use file::FileSessionStore;
 pub use memory::MemoryStore;
 
-use remuda_core::SessionRecord;
+use remuda_core::{AttemptId, SessionId, SessionRecord};
 use std::fmt;
 
 /// Persistence boundary for the daemon's authoritative session records.
@@ -15,6 +15,39 @@ pub trait SessionStore: Send + Sync {
     ///
     /// Returns an error when records cannot be read.
     fn all(&self) -> Result<Vec<SessionRecord>, StoreError>;
+    /// Returns at most one record for an exact daemon-generated session ID.
+    ///
+    /// Implementations with a native key lookup should override this default. The default keeps
+    /// compatibility stores correct while preserving the exact-query boundary for the daemon.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the store cannot be read.
+    fn get(&self, id: &SessionId) -> Result<Option<SessionRecord>, StoreError> {
+        Ok(self.all()?.into_iter().find(|record| &record.id == id))
+    }
+    /// Returns at most one record for an immutable caller attempt identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the store cannot be read.
+    fn get_by_attempt(&self, attempt_id: &AttemptId) -> Result<Option<SessionRecord>, StoreError> {
+        Ok(self
+            .all()?
+            .into_iter()
+            .find(|record| &record.attempt_id == attempt_id))
+    }
+    /// Returns at most one record for an immutable idempotency key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the store cannot be read.
+    fn get_by_idempotency(&self, key: &str) -> Result<Option<SessionRecord>, StoreError> {
+        Ok(self
+            .all()?
+            .into_iter()
+            .find(|record| record.idempotency_key == key))
+    }
     /// Atomically inserts a new immutable session attempt.
     ///
     /// # Errors

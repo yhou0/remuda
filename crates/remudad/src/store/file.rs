@@ -165,6 +165,10 @@ impl SessionStore for FileSessionStore {
         self.load().map(|records| records.into_values().collect())
     }
 
+    fn get(&self, id: &SessionId) -> Result<Option<SessionRecord>, StoreError> {
+        Ok(self.load()?.remove(id))
+    }
+
     fn insert(&self, record: SessionRecord) -> Result<(), StoreError> {
         let _guard = self
             .write_lock

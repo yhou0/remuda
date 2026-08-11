@@ -22,6 +22,10 @@ impl SessionStore for MemoryStore {
         Ok(self.lock()?.values().cloned().collect())
     }
 
+    fn get(&self, id: &SessionId) -> Result<Option<SessionRecord>, StoreError> {
+        Ok(self.lock()?.get(id).cloned())
+    }
+
     fn insert(&self, record: SessionRecord) -> Result<(), StoreError> {
         let mut records = self.lock()?;
         if records.contains_key(&record.id) {
@@ -74,6 +78,22 @@ mod tests {
         let store = MemoryStore::default();
         let record = record();
         store.insert(record.clone()).expect("insert record");
+        assert_eq!(
+            store.get(&record.id).expect("lookup by session"),
+            Some(record.clone())
+        );
+        assert_eq!(
+            store
+                .get_by_attempt(&record.attempt_id)
+                .expect("lookup by attempt"),
+            Some(record.clone())
+        );
+        assert_eq!(
+            store
+                .get_by_idempotency(&record.idempotency_key)
+                .expect("lookup by idempotency"),
+            Some(record.clone())
+        );
 
         let mut duplicate_key = record.clone();
         duplicate_key.id = SessionId::new();

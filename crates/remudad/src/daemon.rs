@@ -111,18 +111,15 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 "lifecycle lock is unavailable",
             );
         };
-        let records = match self.store.all() {
-            Ok(records) => records,
+        let fingerprint = spec.fingerprint();
+        let existing = match self.store.get_by_idempotency(&spec.idempotency_key) {
+            Ok(record) => record,
             Err(error) => return store_failure(causation_id, error),
         };
-        let fingerprint = spec.fingerprint();
-        if let Some(existing) = records
-            .iter()
-            .find(|record| record.idempotency_key == spec.idempotency_key)
-        {
+        if let Some(existing) = existing {
             if existing.attempt_id == spec.attempt_id && existing.request_fingerprint == fingerprint
             {
-                return OperationResult::success(existing.clone(), causation_id);
+                return OperationResult::success(existing, causation_id);
             }
             return OperationResult::failure(
                 FailureClass::AuthorActionable,
@@ -150,6 +147,10 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
                 "provider does not exactly satisfy requested capabilities",
             );
         }
+        let records = match self.store.all() {
+            Ok(records) => records,
+            Err(error) => return store_failure(causation_id, error),
+        };
         let active = records
             .iter()
             .filter(|record| record.phase.consumes_capacity())
@@ -519,9 +520,7 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
 
     fn find(&self, id: &SessionId) -> Result<SessionRecord, StoreError> {
         self.store
-            .all()?
-            .into_iter()
-            .find(|record| &record.id == id)
+            .get(id)?
             .ok_or_else(|| StoreError("session does not exist".into()))
     }
 
