@@ -6,7 +6,7 @@ use remuda_core::{
     WorkloadSpec, WorkspaceRoot,
 };
 use rustix::process::getuid;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write;
@@ -61,11 +61,7 @@ impl FileSessionStore {
             return Ok(BTreeMap::new());
         }
         let contents = fs::read_to_string(&self.path).map_err(|error| io_error(&error))?;
-        contents
-            .lines()
-            .map(decode_v6_record)
-            .map(|result| result.map(|record| (record.id.clone(), record)))
-            .collect()
+        collect_session_records(contents.lines().map(decode_v6_record))
     }
 
     fn migrate_legacy(&self) -> Result<(), StoreError> {
@@ -108,11 +104,7 @@ impl FileSessionStore {
             return Ok(());
         };
         let contents = fs::read_to_string(source).map_err(|error| io_error(&error))?;
-        let mut records = contents
-            .lines()
-            .map(decode)
-            .map(|result| result.map(|record| (record.id.clone(), record)))
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let mut records = collect_session_records(contents.lines().map(decode))?;
         if !preserves_attach_verifier {
             for record in records.values_mut() {
                 record.attach_token_hash = generate_attach_token().map_err(StoreError)?.verifier();
@@ -182,6 +174,12 @@ impl SessionStore for FileSessionStore {
         if records.contains_key(&record.id) {
             return Err(StoreError("duplicate immutable session attempt".into()));
         }
+        if records.values().any(|existing| {
+            existing.attempt_id == record.attempt_id
+                || existing.idempotency_key == record.idempotency_key
+        }) {
+            return Err(StoreError("duplicate immutable session identity".into()));
+        }
         records.insert(record.id.clone(), record);
         self.persist(&records)
     }
@@ -192,9 +190,48 @@ impl SessionStore for FileSessionStore {
             .lock()
             .map_err(|_| StoreError("file store lock poisoned".into()))?;
         let mut records = self.load()?;
+        if let Some(existing) = records.get(&record.id) {
+            ensure_immutable_session_fields_match(existing, &record)?;
+        }
         records.insert(record.id.clone(), record);
         self.persist(&records)
     }
+}
+
+fn collect_session_records(
+    records: impl IntoIterator<Item = Result<SessionRecord, StoreError>>,
+) -> Result<BTreeMap<SessionId, SessionRecord>, StoreError> {
+    let mut by_id = BTreeMap::new();
+    let mut attempt_ids = BTreeSet::new();
+    let mut idempotency_keys = BTreeSet::new();
+    for record in records {
+        let record = record?;
+        if by_id.contains_key(&record.id)
+            || !attempt_ids.insert(record.attempt_id.clone())
+            || !idempotency_keys.insert(record.idempotency_key.clone())
+        {
+            return Err(StoreError(
+                "duplicate immutable session identity in store".into(),
+            ));
+        }
+        by_id.insert(record.id.clone(), record);
+    }
+    Ok(by_id)
+}
+
+fn ensure_immutable_session_fields_match(
+    existing: &SessionRecord,
+    replacement: &SessionRecord,
+) -> Result<(), StoreError> {
+    if existing.attempt_id != replacement.attempt_id
+        || existing.idempotency_key != replacement.idempotency_key
+        || existing.request_fingerprint != replacement.request_fingerprint
+        || existing.workspace_root != replacement.workspace_root
+        || existing.durable_launch != replacement.durable_launch
+    {
+        return Err(StoreError("cannot mutate immutable session fields".into()));
+    }
+    Ok(())
 }
 
 fn encode_v6_record(record: &SessionRecord) -> String {
@@ -654,6 +691,97 @@ mod tests {
             "the private store may contain only a non-secret verifier"
         );
         assert_eq!(decode_v6_record(&encoded).expect("decode"), record);
+    }
+
+    #[test]
+    fn v6_store_rejects_duplicate_immutable_identities_instead_of_selecting_one() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-duplicate-identities-{}", SessionId::new()));
+        fs::create_dir(&state_dir).expect("create temporary state directory");
+        let record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-duplicate-identity".into(),
+            request_fingerprint: "duplicate-identity".into(),
+            phase: SessionPhase::Accepted,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([14; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "duplicate-identity".into(),
+        };
+        let mut duplicate_id = record.clone();
+        duplicate_id.idempotency_key = "idem-second".into();
+        let contents = format!(
+            "{}\n{}\n",
+            encode_v6_record(&record),
+            encode_v6_record(&duplicate_id)
+        );
+        fs::write(state_dir.join("sessions.v6"), contents).expect("write duplicate v6 records");
+
+        let store = FileSessionStore::open(&state_dir).expect("open duplicate store");
+        assert_eq!(
+            store.all(),
+            Err(StoreError(
+                "duplicate immutable session identity in store".into()
+            ))
+        );
+
+        let mut duplicate_key = record.clone();
+        duplicate_key.id = SessionId::new();
+        duplicate_key.attempt_id = AttemptId::new();
+        assert_eq!(
+            collect_session_records([Ok(record), Ok(duplicate_key)]),
+            Err(StoreError(
+                "duplicate immutable session identity in store".into()
+            ))
+        );
+
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
+    fn save_refuses_to_mutate_an_existing_session_identity() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-immutable-save-{}", SessionId::new()));
+        let store = FileSessionStore::open(&state_dir).expect("open secure state directory");
+        let record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-immutable-save".into(),
+            request_fingerprint: "immutable-save".into(),
+            phase: SessionPhase::Accepted,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([15; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "immutable-save".into(),
+        };
+        store.insert(record.clone()).expect("persist record");
+        let mut mutated = record.clone();
+        mutated.request_fingerprint = "different-immutable-request".into();
+
+        assert_eq!(
+            store.save(mutated),
+            Err(StoreError("cannot mutate immutable session fields".into()))
+        );
+        assert_eq!(store.all().expect("read original record"), vec![record]);
+
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
     }
 
     #[test]
