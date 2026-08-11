@@ -74,11 +74,31 @@ pub(crate) fn ensure_immutable_session_fields_match(
         || existing.idempotency_key != replacement.idempotency_key
         || existing.request_fingerprint != replacement.request_fingerprint
         || existing.workspace_root != replacement.workspace_root
-        || existing.durable_launch != replacement.durable_launch
+        || !durable_launch_immutable_fields_match(
+            existing.durable_launch.as_ref(),
+            replacement.durable_launch.as_ref(),
+        )
     {
         return Err(StoreError("cannot mutate immutable session fields".into()));
     }
     Ok(())
+}
+
+fn durable_launch_immutable_fields_match(
+    existing: Option<&remuda_core::DurableLaunch>,
+    replacement: Option<&remuda_core::DurableLaunch>,
+) -> bool {
+    match (existing, replacement) {
+        (None, None) => true,
+        (Some(existing), Some(replacement)) => {
+            existing.workload == replacement.workload
+                && existing.descriptor_version == replacement.descriptor_version
+                && existing.relay_protocol_version == replacement.relay_protocol_version
+                && existing.relay_identity == replacement.relay_identity
+                && existing.guest_workspace == replacement.guest_workspace
+        }
+        (None, Some(_)) | (Some(_), None) => false,
+    }
 }
 
 impl fmt::Display for StoreError {

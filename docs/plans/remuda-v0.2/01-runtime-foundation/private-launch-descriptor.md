@@ -1,7 +1,7 @@
 # Private launch descriptor plan
 
-Status: active — LD-01 through LD-04 implemented at L0; LD-05 has fake-relay L2 evidence but
-Tart composition remains planned
+Status: active — LD-01 through LD-04 implemented at L0; LD-05 has fake-relay and fake-Tart L2
+bootstrap evidence, while physical guest composition remains open
 
 ## User guarantee
 
@@ -117,7 +117,12 @@ Schema decisions:
 4. Fake relay process proving exact prelude consumption and byte separation. **Implemented at L2:**
    an independent Unix-socket relay receives one frame, observes host input half-close, and must
    return the exact bounded session/attempt acknowledgement before application bytes are exposed.
-5. Tart provider composition and compensation.
+5. Tart provider composition and compensation. **Implemented at fake-Tart L2 for bootstrap:**
+   after guest-agent readiness, Tart invokes only the fixed relay bootstrap entrypoint, sends the
+   private descriptor over piped stdin, closes that stdin, requires the exact acknowledgement, and
+   retains only a relay-child cleanup handle. The daemon persists `starting` before create and
+   `ready` only when Tart reports the acknowledgement. Stable relay-endpoint attach, injected
+   cleanup failure, and physical proof remain open.
 6. Physical image implementation and seeded-secret scan.
 
 ## Required tests
@@ -138,9 +143,11 @@ separation, argv preservation, Debug/log redaction, permissions, replay, and cle
 - L2 fake relay: `cargo test -p remudad relay_bootstrap` covers descriptor delivery, input
   half-close, exact acknowledgement, acknowledgment failures, and post-ack application-byte
   preservation; see the [relay receipt](../../../evaluation-receipts/2026-08-11-r1-relay-bootstrap-l2.md).
-- Not yet claimed: canonical encoding, framed delivery, byte separation, replay, cleanup, or any
-  physical guest proof. The codec and fake relay boundary are implemented, but actual Tart
-  composition, replay, cleanup, and L3 evidence remain LD-05 work.
+- L2 fake Tart: declared Tart create uses the fixed `/usr/local/libexec/remuda-relay bootstrap`
+  command, receives the exact relay acknowledgement, and causes durable `starting`/`ready`
+  transitions. See the [composition receipt](../../../evaluation-receipts/2026-08-11-ld05-tart-relay-bootstrap-l2.md).
+- Not yet claimed: physical guest proof, stable relay-endpoint attachment, replay/reconnect
+  semantics, injected cleanup failures, or L3 evidence.
 
 ## Acceptance gate
 

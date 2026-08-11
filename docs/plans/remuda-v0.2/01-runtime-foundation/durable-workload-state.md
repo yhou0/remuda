@@ -58,8 +58,10 @@ transitional record shape and frozen fixture before it can accept such a source 
    `create` can run.
 2. Persist Provisioning before provider side effects.
 3. Persist provider resource identity immediately after create evidence.
-4. Persist relay `starting` before bootstrap transport.
-5. Persist relay `ready` only after exact acknowledgement.
+4. Persist relay `starting` before bootstrap transport. **Implemented for declared admission.**
+5. Persist relay `ready` only after exact acknowledgement. **Implemented for a provider that
+   reports fixed relay bootstrap acknowledgement; the Mock provider correctly leaves status at
+   `starting`.**
 6. Persist Stopping before child/relay/VM cleanup.
 7. Persist terminal only after relay and provider absence evidence.
 
@@ -147,6 +149,8 @@ to `/bin/cat`.
 - L1: `TartProvider.workloads` no longer exists. A recreated Tart provider receives exact declared
   argv from the durable launch passed by the daemon; it never uses the legacy `/bin/cat` fallback
   for that declared record and fences the configured guest workspace before any Tart command.
+- L2 fake Tart: the fixed relay bootstrap sends the private descriptor after guest-agent readiness;
+  exact acknowledgement advances durable launch status from `starting` to `ready`.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
   workload fixture, injected file/directory sync failures, relay-ready persistence, full daemon
   restart reconciliation, or relay-based single-workload attach/reconnect.

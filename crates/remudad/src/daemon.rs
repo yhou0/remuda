@@ -228,6 +228,9 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             return store_failure(causation_id, error);
         }
         record.phase = SessionPhase::Provisioning;
+        if let Some(launch) = record.durable_launch.as_mut() {
+            launch.status = DurableLaunchStatus::Starting;
+        }
         if let Err(error) = self.store.save(record.clone()) {
             return store_failure(causation_id, error);
         }
@@ -235,10 +238,16 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             Ok(CreatedSession {
                 resource_id,
                 guest_cwd,
+                relay_ready,
             }) => {
                 record.phase = SessionPhase::Booting;
                 record.provider_resource_id = Some(resource_id);
                 record.guest_cwd = Some(guest_cwd);
+                if relay_ready {
+                    if let Some(launch) = record.durable_launch.as_mut() {
+                        launch.status = DurableLaunchStatus::Ready;
+                    }
+                }
                 match self.store.save(record.clone()) {
                     Ok(()) => match self.cache_initial_credentials(
                         &record.id,

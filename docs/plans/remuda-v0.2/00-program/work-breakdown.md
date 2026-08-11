@@ -12,7 +12,7 @@ Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementat
 | LD-02 | implemented (L0) | `LaunchDescriptor` and `RelayDescriptor` validation/redaction tests pass in `remuda-core`. |
 | LD-03 | implemented (L0) | Closed canonical JSON/base64 codec and exact 4-byte frame reader pass unit coverage. |
 | LD-04 | implemented (L0) | Descriptor/bootstrap/workload Debug output is redacted; seeded-marker scans pass in `remuda-core`. |
-| LD-05 | in progress | Fake relay L2 delivery/acknowledgement passes; compose it with the fixed Tart guest launcher after the relay lifecycle is available. |
+| LD-05 | implemented (fake-Tart L2 bootstrap) | Fixed relay bootstrap gets one private descriptor and exact ack after Tart guest-agent readiness; durable status reaches ready only after that ack. Relay endpoint attach, cleanup fault injection, and physical proof remain open. |
 | GR-01 | implemented (L0) | ADR 0004 and exhaustive pure `GuestRelayPhase` transition tests define the one-child lifecycle. |
 | GR-02 | implemented (L2) | Local Unix-socket fixture proves one child, identical bootstrap, conflict, inspection, and private path modes. |
 | GR-03 | implemented (L2 fixture) | Exact sequential attach/detach/reconnect and binary echo reuse one child PID; provider/Tart composition remains GR-04/LD-05 work. |

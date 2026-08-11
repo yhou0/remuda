@@ -1,6 +1,7 @@
+use crate::relay_bootstrap::deliver_descriptor_to;
 use remuda_core::{
     CapabilitySet, CreatedSession, DoctorCheck, Durability, Isolation, Provider, ProviderError,
-    ProviderEvent, ProviderSession, SessionId, SessionPhase, SessionSpec,
+    ProviderEvent, ProviderSession, RelayDescriptor, SessionId, SessionPhase, SessionSpec,
 };
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::BTreeMap;
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_OUTPUT_LIMIT_BYTES: usize = 16 * 1024;
@@ -22,6 +23,7 @@ const MIN_COMMAND_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 const MIN_OUTPUT_LIMIT_BYTES: usize = 1024;
 const MAX_OUTPUT_LIMIT_BYTES: usize = 1024 * 1024;
+const RELAY_BOOTSTRAP_PATH: &str = "/usr/local/libexec/remuda-relay";
 
 /// Operator-supplied configuration for a host's Tart provider.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,6 +63,7 @@ pub struct TartProvider {
     config: TartConfig,
     launched: Mutex<BTreeMap<SessionId, Child>>,
     attached: Mutex<BTreeMap<SessionId, Child>>,
+    relay_bootstraps: Mutex<BTreeMap<SessionId, Child>>,
 }
 
 impl TartProvider {
@@ -75,6 +78,7 @@ impl TartProvider {
             config,
             launched: Mutex::new(BTreeMap::new()),
             attached: Mutex::new(BTreeMap::new()),
+            relay_bootstraps: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -252,6 +256,112 @@ impl TartProvider {
         }
     }
 
+    fn remember_relay_bootstrap(&self, id: &SessionId, child: Child) -> Result<(), ProviderError> {
+        let previous = self
+            .relay_bootstraps
+            .lock()
+            .map_err(|_| ProviderError::Unavailable("Tart relay registry is unavailable".into()))?
+            .insert(id.clone(), child);
+        if let Some(mut previous) = previous {
+            let _ = terminate_process_group(&mut previous);
+            let _ = previous.wait();
+        }
+        Ok(())
+    }
+
+    fn reap_relay_bootstrap(&self, id: &SessionId) -> Result<(), ProviderError> {
+        let Some(mut child) = self
+            .relay_bootstraps
+            .lock()
+            .map_err(|_| ProviderError::Unavailable("Tart relay registry is unavailable".into()))?
+            .remove(id)
+        else {
+            return Ok(());
+        };
+        match wait_for_exit(
+            &mut child,
+            self.config.command_timeout.min(LAUNCH_OBSERVATION_WINDOW),
+        ) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                terminate_process_group(&mut child)?;
+                child.wait().map_err(|error| command_error(&error))?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = terminate_process_group(&mut child);
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
+    fn bootstrap_declared_relay(
+        &self,
+        name: &str,
+        id: &SessionId,
+        spec: &SessionSpec,
+    ) -> Result<bool, ProviderError> {
+        let Some(workload) = spec.workload.as_ref() else {
+            return Ok(false);
+        };
+        let created_at_epoch_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .try_into()
+            .unwrap_or(u64::MAX)
+            .max(1);
+        let expires_at_epoch_ms = spec.bootstrap.as_ref().map_or_else(
+            || {
+                created_at_epoch_ms.saturating_add(
+                    self.config
+                        .command_timeout
+                        .as_millis()
+                        .try_into()
+                        .unwrap_or(u64::MAX),
+                )
+            },
+            |bootstrap| bootstrap.metadata().expires_at_epoch_ms,
+        );
+        let descriptor = remuda_core::LaunchDescriptor::new(
+            remuda_core::LAUNCH_DESCRIPTOR_VERSION_V1,
+            id.clone(),
+            spec.attempt_id.clone(),
+            spec.image_digest.clone(),
+            created_at_epoch_ms,
+            expires_at_epoch_ms,
+            self.declared_guest_workspace(spec)?,
+            workload.clone(),
+            spec.bootstrap.clone(),
+            RelayDescriptor::v1(),
+        )
+        .map_err(|_| {
+            ProviderError::InvalidRequest("cannot create private launch descriptor".into())
+        })?;
+        let mut command = Command::new(&self.config.binary);
+        command
+            .args(["exec", "-i", name, RELAY_BOOTSTRAP_PATH, "bootstrap"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = command.spawn().map_err(|error| command_error(&error))?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            ProviderError::Unavailable("cannot capture Tart relay bootstrap stdin".into())
+        })?;
+        let mut stdout = child.stdout.take().ok_or_else(|| {
+            ProviderError::Unavailable("cannot capture Tart relay bootstrap stdout".into())
+        })?;
+        if let Err(error) = deliver_descriptor_to(stdin, &mut stdout, &descriptor) {
+            let _ = terminate_process_group(&mut child);
+            let _ = child.wait();
+            return Err(ProviderError::Unavailable(error.to_string()));
+        }
+        self.remember_relay_bootstrap(id, child)?;
+        Ok(true)
+    }
+
     fn exists(&self, id: &SessionId) -> Result<bool, ProviderError> {
         Ok(self.list()?.iter().any(|session| &session.id == id))
     }
@@ -345,9 +455,19 @@ impl Provider for TartProvider {
             let _ = self.reap_launch(id);
             return Err(error);
         }
+        let relay_ready = match self.bootstrap_declared_relay(&name, id, spec) {
+            Ok(ready) => ready,
+            Err(error) => {
+                let _ = self.execute(&["delete", &name]);
+                let _ = self.reap_relay_bootstrap(id);
+                let _ = self.reap_launch(id);
+                return Err(error);
+            }
+        };
         Ok(CreatedSession {
             resource_id: name,
             guest_cwd: self.config.guest_cwd.clone(),
+            relay_ready,
         })
     }
 
@@ -358,6 +478,7 @@ impl Provider for TartProvider {
         }
         self.execute(&["stop", &name])?;
         self.reap_attachment(id)?;
+        self.reap_relay_bootstrap(id)?;
         self.reap_launch(id)
     }
 
@@ -367,6 +488,7 @@ impl Provider for TartProvider {
             self.execute(&["delete", &name])?;
         }
         self.reap_attachment(id)?;
+        self.reap_relay_bootstrap(id)?;
         self.reap_launch(id)?;
         Ok(())
     }
@@ -967,6 +1089,11 @@ case "$1" in
   list) printf '%s\n' remuda-ses_fake_tart ;;
   exec)
     if [ "$3" = "/usr/bin/true" ] || [ "$4" = "/usr/bin/true" ]; then exit 0; fi
+    if [ "$4" = "/usr/local/libexec/remuda-relay" ]; then
+      cat >/dev/null
+      printf '%s\n' 'REMUDA_RELAY_READY v1 ses_fake_tart att-fake-tart'
+      exit 0
+    fi
     printf '%s\n' 'REMUDA_READY v1 ses_fake_tart att-fake-tart'
     cat
     ;;
@@ -981,9 +1108,10 @@ esac
             WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into()])
                 .expect("valid declared workload"),
         );
-        provider
+        let created = provider
             .create(&session_id(), &workload_spec)
             .expect("create physical workload fixture");
+        assert!(created.relay_ready);
         let launch = declared_launch(workload_spec.workload.clone().expect("declared workload"));
 
         let attachment = provider
@@ -1098,6 +1226,11 @@ case "$1" in
   list) printf '%s\n' remuda-ses_fake_tart ;;
   exec)
     if [ "$3" = "/usr/bin/true" ] || [ "$4" = "/usr/bin/true" ]; then exit 0; fi
+    if [ "$4" = "/usr/local/libexec/remuda-relay" ]; then
+      cat >/dev/null
+      printf '%s\n' 'REMUDA_RELAY_READY v1 ses_fake_tart att-fake-tart'
+      exit 0
+    fi
     printf '%s\n' 'REMUDA_READY v1 ses_other att-fake-tart'
     sleep 5
     ;;

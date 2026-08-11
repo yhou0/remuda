@@ -203,6 +203,10 @@ pub struct CreatedSession {
     pub resource_id: String,
     /// Authoritative guest working directory.
     pub guest_cwd: String,
+    /// The provider delivered the private descriptor and received the exact relay acknowledgement.
+    ///
+    /// The daemon records durable `ready` only when this is true for a declared workload.
+    pub relay_ready: bool,
 }
 
 /// Provider reality used for reconciliation, never as lifecycle source of truth.

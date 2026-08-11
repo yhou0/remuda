@@ -126,6 +126,7 @@ impl Provider for MockProvider {
         Ok(CreatedSession {
             resource_id: format!("mock-{id}"),
             guest_cwd: "/workspace".into(),
+            relay_ready: false,
         })
     }
     fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {

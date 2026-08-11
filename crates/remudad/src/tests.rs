@@ -83,7 +83,7 @@ fn declared_workload_is_persisted_before_provider_creation_with_exact_launch_fac
     assert_eq!(durable_launch.guest_workspace.as_str(), "/workspace");
     assert_eq!(
         durable_launch.status,
-        remuda_core::DurableLaunchStatus::NotStarted
+        remuda_core::DurableLaunchStatus::Starting
     );
     assert_eq!(
         durable_launch.descriptor_version,
@@ -98,6 +98,74 @@ fn declared_workload_is_persisted_before_provider_creation_with_exact_launch_fac
         format!("relay-{}", record.id)
     );
     assert_eq!(provider.create_calls(), 1);
+    assert_eq!(store.all().expect("durable record"), vec![record]);
+}
+
+#[derive(Clone)]
+struct RelayReadyProvider(MockProvider);
+
+impl Provider for RelayReadyProvider {
+    fn name(&self) -> &'static str {
+        "relay-ready"
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.0.capabilities()
+    }
+
+    fn doctor(&self) -> Vec<DoctorCheck> {
+        self.0.doctor()
+    }
+
+    fn declared_guest_workspace(
+        &self,
+        spec: &SessionSpec,
+    ) -> Result<AbsoluteGuestPath, ProviderError> {
+        self.0.declared_guest_workspace(spec)
+    }
+
+    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
+        let mut created = self.0.create(id, spec)?;
+        created.relay_ready = true;
+        Ok(created)
+    }
+
+    fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.0.stop(id)
+    }
+
+    fn destroy(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.0.destroy(id)
+    }
+
+    fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
+        self.0.list()
+    }
+
+    fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.0.poll_events()
+    }
+}
+
+#[test]
+fn relay_acknowledgement_advances_the_durable_launch_status_to_ready() {
+    let provider = RelayReadyProvider(MockProvider::default());
+    let store = MemoryStore::default();
+    let daemon = Daemon::new(provider, store.clone(), 1);
+
+    let record = daemon
+        .request(&declared_workload_spec(), "relay-ready-admission")
+        .value
+        .expect("accept declared workload after relay acknowledgement");
+
+    assert_eq!(
+        record
+            .durable_launch
+            .as_ref()
+            .expect("durable launch")
+            .status,
+        remuda_core::DurableLaunchStatus::Ready
+    );
     assert_eq!(store.all().expect("durable record"), vec![record]);
 }
 

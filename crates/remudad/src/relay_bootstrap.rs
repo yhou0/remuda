@@ -5,7 +5,7 @@
 use crate::launch_descriptor::{LaunchDescriptorError, write_frame};
 use remuda_core::{AttemptId, LaunchDescriptor, SessionId};
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 
@@ -62,8 +62,21 @@ pub(crate) fn deliver_descriptor(
     read_ready_ack(stream, descriptor.session_id(), descriptor.attempt_id())
 }
 
+/// Delivers one descriptor over split process pipes, closes the writer by ownership, and verifies
+/// the exact acknowledgement from the paired reader.
+pub(crate) fn deliver_descriptor_to<W: Write, R: Read>(
+    mut writer: W,
+    reader: &mut R,
+    descriptor: &LaunchDescriptor,
+) -> Result<(), RelayBootstrapError> {
+    write_frame(&mut writer, descriptor)?;
+    writer.flush().map_err(|_| RelayBootstrapError::Transport)?;
+    drop(writer);
+    read_ready_ack(reader, descriptor.session_id(), descriptor.attempt_id())
+}
+
 fn read_ready_ack(
-    stream: &mut UnixStream,
+    stream: &mut impl Read,
     session_id: &SessionId,
     attempt_id: &AttemptId,
 ) -> Result<(), RelayBootstrapError> {
