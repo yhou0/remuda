@@ -851,6 +851,74 @@ fn post_commit_booting_error_compensates_the_created_provider_resource_to_destro
 }
 
 #[derive(Clone)]
+struct CommitThenFailStoppingStore {
+    inner: MemoryStore,
+    fail_stopping_once: Arc<AtomicBool>,
+}
+
+impl Default for CommitThenFailStoppingStore {
+    fn default() -> Self {
+        Self {
+            inner: MemoryStore::default(),
+            fail_stopping_once: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl SessionStore for CommitThenFailStoppingStore {
+    fn all(&self) -> Result<Vec<remuda_core::SessionRecord>, StoreError> {
+        self.inner.all()
+    }
+
+    fn insert(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.inner.insert(record)
+    }
+
+    fn save(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        if record.phase == SessionPhase::Stopping
+            && self.fail_stopping_once.swap(false, Ordering::SeqCst)
+        {
+            self.inner.save(record)?;
+            return Err(StoreError(
+                "injected post-commit failure while persisting Stopping".into(),
+            ));
+        }
+        self.inner.save(record)
+    }
+}
+
+#[test]
+fn restart_retries_cleanup_after_a_post_commit_stopping_error() {
+    let provider = MockProvider::default();
+    let store = CommitThenFailStoppingStore::default();
+    let first = Daemon::new(provider.clone(), store.clone(), 1);
+    let record = first
+        .request(&spec(), "post-commit-stopping-start")
+        .value
+        .expect("start accepted");
+
+    let stop = first.stop_and_destroy(&record.id, "post-commit-stopping-stop");
+
+    assert_eq!(stop.failure, Some(FailureClass::TransientInfrastructure));
+    assert_eq!(
+        store.all().expect("read committed stop intent")[0].phase,
+        SessionPhase::Stopping
+    );
+    assert_eq!(provider.list().expect("provider still exists").len(), 1);
+
+    let restarted = Daemon::new(provider.clone(), store.clone(), 1);
+    assert_eq!(
+        restarted.reconcile().expect("resume persisted cleanup"),
+        vec![record.id]
+    );
+    assert!(provider.list().expect("provider cleaned").is_empty());
+    assert_eq!(
+        store.all().expect("read cleanup result")[0].phase,
+        SessionPhase::Destroyed
+    );
+}
+
+#[derive(Clone)]
 struct CreateThenFailProvider {
     inner: MockProvider,
 }

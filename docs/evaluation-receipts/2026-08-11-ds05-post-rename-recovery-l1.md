@@ -15,6 +15,8 @@
   occurs, and a fresh daemon reconciles the resource-absent record to `Failed`.
 - Evidence: a separate daemon/store double commits `Booting` then returns an error; the daemon
   destroys its created provider resource and durably records `Destroyed`.
+- Evidence: a committed `Stopping` error leaves the resource intact for the failing caller, and a
+  fresh daemon observes that durable cleanup intent plus provider presence, then destroys it.
 - Not covered: pre-write or operating-system file/directory-sync fault injection, daemon
-  compensation after uncertain Stopping/Destroyed persistence, multiple writers, relay restart reconciliation, or
+  compensation after uncertain Destroyed persistence, multiple writers, relay restart reconciliation, or
   physical host crash evidence.
