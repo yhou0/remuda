@@ -417,6 +417,59 @@ pub fn mock_daemon_process_stop_loss_scenario(
     daemon.assert_running()
 }
 
+/// Executes the pinned binary attach echo and half-close scenario against a daemon process.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when the daemon does not preserve the fixture's opaque bytes or
+/// acknowledge the caller half-close with the declared zero frame.
+pub fn mock_daemon_process_attach_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/attach-echo.json"))
+        .map_err(|error| format!("read attach scenario: {error}"))?;
+    validate_attach_scenario(&bytes).map_err(|error| format!("attach scenario: {error}"))?;
+    let scenario: AttachScenario = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("decode attach scenario: {error}"))?;
+    let payload = decode_hex(&scenario.request.payload_hex)
+        .ok_or("attach scenario payload is not lowercase hex")?;
+    let mut daemon = ProcessDaemon::start(daemon_binary.as_ref(), 2)?;
+    let started = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-attach-start",
+        "att-cf-attach",
+        "cf-attach-001",
+    )?;
+    let session_id = response_session_id(&started)
+        .ok_or("attach scenario StartSession did not return a session ID")?
+        .to_owned();
+    let attempt_id = response_field(&started, "attempt_id")
+        .ok_or("attach scenario StartSession did not return an attempt ID")?
+        .to_owned();
+    let token = response_field(&started, "attach_token")
+        .ok_or("attach scenario StartSession did not return an attach token")?
+        .to_owned();
+    let mut stream =
+        connect_process_daemon_attach(daemon.socket_path(), &session_id, &attempt_id, &token)?;
+    write_attach_frame(&mut stream, &payload)?;
+    write_attach_frame(&mut stream, &[])?;
+    if read_attach_frame(&mut stream)? != payload || !read_attach_frame(&mut stream)?.is_empty() {
+        return Err("attach scenario did not preserve bytes or half-close frame".into());
+    }
+    let mut eof = [0_u8; 1];
+    if stream
+        .read(&mut eof)
+        .map_err(|error| format!("read attach EOF: {error}"))?
+        != 0
+    {
+        return Err("attach scenario stream did not close after half-close".into());
+    }
+    daemon.assert_running()
+}
+
 /// Executes every currently daemon-process-backed public mock scenario.
 ///
 /// # Errors
@@ -432,7 +485,8 @@ pub fn mock_daemon_process_scenarios(
     mock_daemon_process_author_actionable_scenario(root, daemon_binary)?;
     mock_daemon_process_response_loss_scenario(root, daemon_binary)?;
     mock_daemon_process_restart_scenario(root, daemon_binary)?;
-    mock_daemon_process_stop_loss_scenario(root, daemon_binary)
+    mock_daemon_process_stop_loss_scenario(root, daemon_binary)?;
+    mock_daemon_process_attach_scenario(root, daemon_binary)
 }
 
 struct ProcessDaemon {
@@ -671,12 +725,75 @@ fn send_process_daemon_stop_without_response(
     Ok(())
 }
 
+fn connect_process_daemon_attach(
+    socket: &Path,
+    session_id: &str,
+    attempt_id: &str,
+    token: &str,
+) -> Result<UnixStream, String> {
+    let mut stream = UnixStream::connect(socket)
+        .map_err(|error| format!("connect process daemon AttachSession: {error}"))?;
+    write_control_frame(
+        &mut stream,
+        r#"{"protocol":{"major":2,"minor":0},"request_id":"cf-process-attach-hello","operation":"Hello","body":{"client_name":"remuda-conformance","supported_versions":[{"major":2,"minor":0}]}}"#,
+    )?;
+    let hello = read_control_frame(&mut stream)?;
+    if !parse_v2_response(&hello)
+        .map_err(|_| "AttachSession Hello response was invalid")?
+        .ok
+    {
+        return Err("AttachSession Hello negotiation failed".into());
+    }
+    let request = format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"cf-process-attach","operation":"AttachSession","body":{{"session_id":"{session_id}","attempt_id":"{attempt_id}","attach_token":"{token}"}}}}"#
+    );
+    write_control_frame(&mut stream, &request)?;
+    let acknowledgement = read_control_frame(&mut stream)?;
+    let acknowledgement = parse_v2_response(&acknowledgement)
+        .map_err(|_| "AttachSession acknowledgement was invalid")?;
+    if !acknowledgement.ok
+        || acknowledgement.error.is_some()
+        || response_field(&acknowledgement, "phase") != Some("running")
+    {
+        return Err("AttachSession acknowledgement was not running".into());
+    }
+    Ok(stream)
+}
+
+fn write_attach_frame(stream: &mut UnixStream, payload: &[u8]) -> Result<(), String> {
+    let length = u32::try_from(payload.len()).map_err(|_| "attach payload is too large")?;
+    stream
+        .write_all(&length.to_be_bytes())
+        .and_then(|()| stream.write_all(payload))
+        .map_err(|error| format!("write attach frame: {error}"))
+}
+
+fn read_attach_frame(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
+    let mut prefix = [0_u8; 4];
+    stream
+        .read_exact(&mut prefix)
+        .map_err(|error| format!("read attach frame prefix: {error}"))?;
+    let length = u32::from_be_bytes(prefix) as usize;
+    if length > remuda_wire::MAX_V2_ATTACH_FRAME_BYTES {
+        return Err("attach response frame exceeds the configured limit".into());
+    }
+    let mut payload = vec![0_u8; length];
+    stream
+        .read_exact(&mut payload)
+        .map_err(|error| format!("read attach frame payload: {error}"))?;
+    Ok(payload)
+}
+
 fn response_session_id(response: &remuda_wire::V2Response) -> Option<&str> {
+    response_field(response, "session_id")
+}
+
+fn response_field<'a>(response: &'a remuda_wire::V2Response, field: &str) -> Option<&'a str> {
     response
         .body
         .as_ref()
         .filter(|_| response.ok && response.error.is_none())
-        .and_then(|body| body.get("session_id"))
+        .and_then(|body| body.get(field))
         .and_then(serde_json::Value::as_str)
 }
 
@@ -845,6 +962,8 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
             .map_err(|error| format!("fixture {} restart scenario: {error}", fixture.id))?,
         "l1_stop_loss_scenario" => validate_stop_loss_scenario(&bytes)
             .map_err(|error| format!("fixture {} stop-loss scenario: {error}", fixture.id))?,
+        "l1_attach_scenario" => validate_attach_scenario(&bytes)
+            .map_err(|error| format!("fixture {} attach scenario: {error}", fixture.id))?,
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
@@ -1034,6 +1153,18 @@ fn validate_stop_loss_scenario(bytes: &[u8]) -> Result<(), &'static str> {
         .ok_or("unexpected stop-loss scenario")
 }
 
+fn validate_attach_scenario(bytes: &[u8]) -> Result<(), &'static str> {
+    let scenario: AttachScenario = serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    (scenario.schema_version == 1
+        && scenario.scenario == "attach_echo"
+        && scenario.request.operation == "AttachSession"
+        && scenario.request.payload_hex == "62696e617279006563686fff"
+        && scenario.outcome.echo == "byte_identical"
+        && scenario.outcome.half_close == "zero_frame")
+        .then_some(())
+        .ok_or("unexpected attach scenario")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -1177,6 +1308,29 @@ struct StopLossOutcome {
     duplicate_cleanup_forbidden: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachScenario {
+    schema_version: u16,
+    scenario: String,
+    request: AttachScenarioRequest,
+    outcome: AttachScenarioOutcome,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachScenarioRequest {
+    operation: String,
+    payload_hex: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachScenarioOutcome {
+    echo: String,
+    half_close: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1190,7 +1344,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 19 })
+            Ok(DecodeOnlyReport { fixture_count: 20 })
         );
     }
 
@@ -1248,6 +1402,16 @@ mod tests {
                 br#"{"schema_version":1,"scenario":"stop_response_loss","request":{"operation":"StopSession"},"outcome":{"replay":"destroyed","duplicate_cleanup_forbidden":false}}"#,
             ),
             Err("unexpected stop-loss scenario")
+        );
+    }
+
+    #[test]
+    fn attach_scenario_rejects_a_textual_echo_contract() {
+        assert_eq!(
+            validate_attach_scenario(
+                br#"{"schema_version":1,"scenario":"attach_echo","request":{"operation":"AttachSession","payload_hex":"62696e617279006563686fff"},"outcome":{"echo":"text_normalized","half_close":"zero_frame"}}"#,
+            ),
+            Err("unexpected attach scenario")
         );
     }
 

@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"attach_echo","request":{"operation":"AttachSession","payload_hex":"62696e617279006563686fff"},"outcome":{"echo":"byte_identical","half_close":"zero_frame"}}
