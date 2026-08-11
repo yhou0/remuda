@@ -971,6 +971,23 @@ struct CommitThenFailProvisioningFileStore {
     fail_provisioning_once: Arc<AtomicBool>,
 }
 
+#[derive(Clone)]
+struct SharedFileSessionStore(Arc<FileSessionStore>);
+
+impl SessionStore for SharedFileSessionStore {
+    fn all(&self) -> Result<Vec<remuda_core::SessionRecord>, StoreError> {
+        self.0.all()
+    }
+
+    fn insert(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.0.insert(record)
+    }
+
+    fn save(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.0.save(record)
+    }
+}
+
 impl SessionStore for CommitThenFailProvisioningFileStore {
     fn all(&self) -> Result<Vec<remuda_core::SessionRecord>, StoreError> {
         self.inner.all()
@@ -1036,6 +1053,85 @@ fn reopen_reconciles_a_post_commit_file_provisioning_error_without_creating_a_pr
     assert_eq!(
         reconciled_store.all().expect("read reconciled record")[0].phase,
         SessionPhase::Failed
+    );
+    fs::remove_dir_all(state_dir).expect("remove temporary file-store state directory");
+}
+
+#[test]
+fn reopened_file_booting_record_compensates_the_existing_provider_resource() {
+    let state_dir = env::temp_dir().join(format!("remuda-file-booting-{}", SessionId::new()));
+    let backing = Arc::new(FileSessionStore::open(&state_dir).expect("open file store"));
+    let store = SharedFileSessionStore(Arc::clone(&backing));
+    let provider = MockProvider::default();
+    let first = Daemon::new(provider.clone(), store, 1);
+    let record = first
+        .request(&declared_workload_spec(), "file-booting-start")
+        .value
+        .expect("start provider resource");
+    let mut booting = record.clone();
+    booting.phase = SessionPhase::Booting;
+    backing
+        .save(booting)
+        .expect("persist booting crash boundary");
+    drop(first);
+    drop(backing);
+
+    let reopened_store = FileSessionStore::open(&state_dir).expect("reopen booting file store");
+    let restarted = Daemon::new(provider.clone(), reopened_store, 1);
+    assert_eq!(
+        restarted
+            .reconcile()
+            .expect("compensate reopened booting record"),
+        vec![record.id.clone()]
+    );
+    assert!(
+        provider
+            .list()
+            .expect("provider was compensated")
+            .is_empty()
+    );
+    drop(restarted);
+    let final_store = FileSessionStore::open(&state_dir).expect("reopen terminal file store");
+    assert_eq!(
+        final_store.all().expect("read terminal record")[0].phase,
+        SessionPhase::Destroyed
+    );
+    fs::remove_dir_all(state_dir).expect("remove temporary file-store state directory");
+}
+
+#[test]
+fn reopened_file_stopping_record_resumes_cleanup_of_the_existing_provider_resource() {
+    let state_dir = env::temp_dir().join(format!("remuda-file-stopping-{}", SessionId::new()));
+    let backing = Arc::new(FileSessionStore::open(&state_dir).expect("open file store"));
+    let store = SharedFileSessionStore(Arc::clone(&backing));
+    let provider = MockProvider::default();
+    let first = Daemon::new(provider.clone(), store, 1);
+    let record = first
+        .request(&spec(), "file-stopping-start")
+        .value
+        .expect("start provider resource");
+    let mut stopping = record.clone();
+    stopping.phase = SessionPhase::Stopping;
+    backing
+        .save(stopping)
+        .expect("persist stopping crash boundary");
+    drop(first);
+    drop(backing);
+
+    let reopened_store = FileSessionStore::open(&state_dir).expect("reopen stopping file store");
+    let restarted = Daemon::new(provider.clone(), reopened_store, 1);
+    assert_eq!(
+        restarted
+            .reconcile()
+            .expect("resume reopened stopping record"),
+        vec![record.id.clone()]
+    );
+    assert!(provider.list().expect("provider was cleaned").is_empty());
+    drop(restarted);
+    let final_store = FileSessionStore::open(&state_dir).expect("reopen terminal file store");
+    assert_eq!(
+        final_store.all().expect("read terminal record")[0].phase,
+        SessionPhase::Destroyed
     );
     fs::remove_dir_all(state_dir).expect("remove temporary file-store state directory");
 }
