@@ -136,7 +136,8 @@ impl FileSessionStore {
             writeln!(file, "{}", encode_v6_record(record)).map_err(|error| io_error(&error))?;
         }
         file.sync_all().map_err(|error| io_error(&error))?;
-        fs::rename(temporary, &self.path).map_err(|error| io_error(&error))
+        fs::rename(temporary, &self.path).map_err(|error| io_error(&error))?;
+        sync_parent_directory(&self.path)
     }
 
     fn restrict_existing_file(path: &Path) -> Result<(), StoreError> {
@@ -613,6 +614,15 @@ fn io_error(error: &std::io::Error) -> StoreError {
     StoreError(format!("session store I/O error: {error}"))
 }
 
+fn sync_parent_directory(path: &Path) -> Result<(), StoreError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| StoreError("session store path has no parent directory".into()))?;
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| io_error(&error))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -954,6 +964,79 @@ mod tests {
 
         fields[10] = "declared_v1:;1;1;72656c6179;2f55736572732f61646d696e;ready".into();
         assert!(decode_v6_record(&fields.join("\t")).is_err());
+    }
+
+    #[test]
+    fn interrupted_v5_migration_overwrites_the_uncommitted_v6_temp_file() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-v5-temp-recovery-{}", SessionId::new()));
+        fs::create_dir(&state_dir).expect("create temporary state directory");
+        let id = SessionId::new();
+        let attempt_id = AttemptId::new();
+        let token_hash = remuda_core::AttachToken::from_random_bytes([12; 32]).verifier();
+        let v5_record = format!(
+            "{id}\t{attempt_id}\t{}\t{}\trunning\t-\t-\t-\t{}\t-\t{}\n",
+            hex_encode("idem-v5-temp"),
+            hex_encode("fingerprint-v5-temp"),
+            hex_encode_bytes(token_hash.as_bytes()),
+            hex_encode("v5-temp-causation")
+        );
+        fs::write(state_dir.join("sessions.v5"), v5_record).expect("write v5 source");
+        fs::write(state_dir.join("sessions.v6.tmp"), "interrupted-store-write")
+            .expect("write interrupted target");
+
+        let store = FileSessionStore::open(&state_dir).expect("recover migration from v5 source");
+        let records = store.all().expect("read recovered v6 record");
+
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, id);
+        assert_eq!(records[0].attach_token_hash, token_hash);
+        assert!(!state_dir.join("sessions.v6.tmp").exists());
+
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
+    fn committed_v6_target_wins_over_an_old_v5_source() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-v6-target-wins-{}", SessionId::new()));
+        fs::create_dir(&state_dir).expect("create temporary state directory");
+        let record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-v6-committed".into(),
+            request_fingerprint: "v6-committed".into(),
+            phase: SessionPhase::Running,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([13; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "v6-committed".into(),
+        };
+        fs::write(
+            state_dir.join("sessions.v6"),
+            format!("{}\n", encode_v6_record(&record)),
+        )
+        .expect("write committed v6 target");
+        fs::write(state_dir.join("sessions.v5"), "corrupt stale source")
+            .expect("write stale v5 source");
+
+        let store = FileSessionStore::open(&state_dir).expect("prefer committed v6 target");
+        assert_eq!(store.all().expect("read committed v6 target"), vec![record]);
+
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
     }
 
     #[test]
