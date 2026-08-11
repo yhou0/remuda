@@ -1,4 +1,4 @@
-use super::{SessionStore, StoreError};
+use super::{SessionStore, StoreError, ensure_immutable_session_fields_match};
 use crate::token::generate_attach_token;
 use remuda_core::{
     AbsoluteGuestPath, AttachTokenHash, AttemptId, BootstrapDeliveryStatus, BootstrapMetadata,
@@ -217,21 +217,6 @@ fn collect_session_records(
         by_id.insert(record.id.clone(), record);
     }
     Ok(by_id)
-}
-
-fn ensure_immutable_session_fields_match(
-    existing: &SessionRecord,
-    replacement: &SessionRecord,
-) -> Result<(), StoreError> {
-    if existing.attempt_id != replacement.attempt_id
-        || existing.idempotency_key != replacement.idempotency_key
-        || existing.request_fingerprint != replacement.request_fingerprint
-        || existing.workspace_root != replacement.workspace_root
-        || existing.durable_launch != replacement.durable_launch
-    {
-        return Err(StoreError("cannot mutate immutable session fields".into()));
-    }
-    Ok(())
 }
 
 fn encode_v6_record(record: &SessionRecord) -> String {

@@ -33,6 +33,21 @@ pub trait SessionStore: Send + Sync {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreError(pub String);
 
+pub(crate) fn ensure_immutable_session_fields_match(
+    existing: &SessionRecord,
+    replacement: &SessionRecord,
+) -> Result<(), StoreError> {
+    if existing.attempt_id != replacement.attempt_id
+        || existing.idempotency_key != replacement.idempotency_key
+        || existing.request_fingerprint != replacement.request_fingerprint
+        || existing.workspace_root != replacement.workspace_root
+        || existing.durable_launch != replacement.durable_launch
+    {
+        return Err(StoreError("cannot mutate immutable session fields".into()));
+    }
+    Ok(())
+}
+
 impl fmt::Display for StoreError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)

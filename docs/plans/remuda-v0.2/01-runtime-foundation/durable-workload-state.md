@@ -100,9 +100,9 @@ that phase. A provider or guest observation never overwrites immutable workload 
    its temporary file and parent directory after rename; a leftover v6 temporary file recovers
    from the v5 source, while an existing v6 target wins over an old source.
 4. exact lookup indexes/API. **In progress at L1:** file decode rejects duplicate session,
-   attempt, or idempotency identities instead of selecting an arbitrary record; `save` rejects
-   mutation of attempt, idempotency key, request fingerprint, workspace authority, or durable
-   launch facts. A bounded public lookup API/index remains open.
+   attempt, or idempotency identities instead of selecting an arbitrary record; both file and
+   memory stores reject mutation of attempt, idempotency key, request fingerprint, workspace
+   authority, or durable launch facts. A bounded public lookup API/index remains open.
 5. crash injection at every save edge.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
 
@@ -123,8 +123,9 @@ to `/bin/cat`.
   prefers a committed v6 target over a stale v5 source.
 - L1: `cargo test --workspace` passes 165 tests across 21 suites after the store migration and
   fixture freeze.
-- L1: the store rejects corrupt duplicate immutable identities and refuses immutable-field changes
-  through `save`, so later exact lookup cannot inherit ambiguous or rewritten records.
+- L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
+  immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
+  rewritten records.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
   workload fixture, injected file/directory sync failures, restart reconciliation, or provider
   reconstruction.
