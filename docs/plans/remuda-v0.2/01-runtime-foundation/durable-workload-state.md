@@ -1,0 +1,107 @@
+# Durable workload state plan
+
+Status: planned
+
+## User guarantee
+
+An accepted declared workload remains the same immutable workload across idempotent replay, daemon
+restart, inspection, reattachment, and cleanup. A restart never converts it to the legacy `/bin/cat`
+transport or starts a second workload.
+
+## Current defect
+
+The request fingerprint includes the workload, but the normalized `WorkloadSpec` is held only in
+`TartProvider.workloads`. The durable `SessionRecord` cannot reconstruct the argv or relay contract.
+Provider memory therefore becomes a hidden second authority and disappears on restart.
+
+## Proposed `sessions.v6` additions
+
+Persist only non-secret immutable launch facts:
+
+| Field | Type/bound | Purpose |
+|---|---|---|
+| workload kind | `legacy_cat` or `declared_v1` | prevents implicit reinterpretation |
+| workload argv | existing WorkloadSpec bounds | exact shell-free launch contract |
+| descriptor version | positive bounded integer | compatibility and fingerprint |
+| relay protocol version | positive bounded integer | attach/recovery compatibility |
+| relay identity | bounded non-secret opaque ID | provider inspection/reconciliation |
+| image digest | existing immutable digest | recovery comparison |
+| guest workspace identity | existing absolute guest path | mount/readback comparison |
+| launch status | `not_started`, `starting`, `ready`, `terminal` | durable recovery decision |
+| last relay observation | bounded redacted metadata | diagnostics, never liveness authority alone |
+
+Do not persist descriptor bootstrap bytes, attach bearer token, broker tokens, session grants, raw
+stdio, or guest private file contents.
+
+## Migration rules
+
+| Source | Migration result |
+|---|---|
+| v1-v4 | existing record semantics preserved; workload kind `legacy_cat`; no relay claimed |
+| v5 record created without workload field | `legacy_cat`; fingerprint preserved by version-aware comparison |
+| v5 record whose new working-tree fingerprint mentions workload | migration must use an explicit transitional fixture/version marker; never parse argv from fingerprint text |
+| malformed/oversized v6 workload | startup fails closed before provider reconciliation/admission |
+
+Because the current uncommitted implementation changed fingerprint content without adding durable
+argv, the implementation must choose one safe transition: introduce v6 before any release contains
+that shape, or add an explicit v5 transitional decoder fixture. It must not infer fields by splitting
+the fingerprint string.
+
+## Write ordering
+
+1. Persist Accepted with immutable workload and descriptor/relay versions.
+2. Persist Provisioning before provider side effects.
+3. Persist provider resource identity immediately after create evidence.
+4. Persist relay `starting` before bootstrap transport.
+5. Persist relay `ready` only after exact acknowledgement.
+6. Persist Stopping before child/relay/VM cleanup.
+7. Persist terminal only after relay and provider absence evidence.
+
+Every failed save preserves the previous durable phase and invokes only the compensation valid for
+that phase. A provider or guest observation never overwrites immutable workload fields.
+
+## Exact lookup and replay
+
+- identical StartSession replay compares structured immutable fields plus the canonical fingerprint;
+- exact lookup supports attempt ID and idempotency key, with at most one result for either identity;
+- conflicting keys return author-actionable error before provider work;
+- lookup is bounded and does not require returning every record;
+- a terminal record remains lookupable for the compatibility window;
+- session ID remains daemon-generated and is never reconstructed by Attacca.
+
+## Restart decisions
+
+| Durable state | Provider/relay evidence | Decision |
+|---|---|---|
+| Accepted | no VM/relay | continue or stop without provider cleanup |
+| Provisioning/Booting | VM present, relay absent | resume bounded launch or compensate according to recorded side effects |
+| relay starting | matching relay ready | persist ready; do not start another child |
+| relay starting | relay absent/unknown | inspect once, then compensate; do not replay launch blindly |
+| Running | matching relay/workload alive | retain and allow reattach |
+| Running | VM exists, relay absent | fail/stop with workload-loss evidence; never start replacement in same attempt |
+| Stopping | any partial presence | resume idempotent cleanup |
+| terminal | provider resource unexpectedly present | report orphan conflict; janitor uses exact immutable fence |
+
+## Implementation slices
+
+1. v6 types and canonical encoding with fixture checksums.
+2. structured immutable launch fields in `SessionRecord`.
+3. v1-v5 migration and explicit transitional fixture.
+4. exact lookup indexes/API.
+5. crash injection at every save edge.
+6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
+
+## Required tests
+
+DS-001 through DS-024 cover encoding, bounds, every migration source, idempotent replay, conflict,
+lookup, save failures, restart decisions, and the controlled negative that would otherwise fall back
+to `/bin/cat`.
+
+## Acceptance gate
+
+- no provider-local map is required to determine workload or relay identity;
+- every legacy record stays inspectable/stoppable and never becomes a declared workload;
+- a declared workload survives daemon restart byte-for-byte;
+- crash injection leaves one record, at most one VM, at most one guest workload, and a resumable or
+  terminal cleanup plan;
+- the v6 fixture is stable and documented before any physical or Attacca rollout.

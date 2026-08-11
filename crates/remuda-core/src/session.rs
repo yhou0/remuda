@@ -1,4 +1,6 @@
-use crate::{BootstrapMetadata, BootstrapSecret, CapabilitySet, ValidationError, WorkspaceRoot};
+use crate::{
+    BootstrapMetadata, BootstrapSecret, CapabilitySet, ValidationError, WorkloadSpec, WorkspaceRoot,
+};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -207,6 +209,9 @@ pub struct SessionSpec {
     pub workspace_root: Option<WorkspaceRoot>,
     /// Allows a future provider to move work after interruption.
     pub relocatable: bool,
+    /// Optional declared guest workload. The omitted form remains available to the v0.1
+    /// compatibility path; a physical provider requires this field for the v0.2 guest contract.
+    pub workload: Option<WorkloadSpec>,
     /// One opaque, non-persistent bootstrap payload for the private guest delivery seam.
     pub bootstrap: Option<BootstrapSecret>,
 }
@@ -225,6 +230,9 @@ impl SessionSpec {
         if !valid_idempotency_key(&self.idempotency_key) {
             return Err(ValidationError::InvalidIdempotencyKey);
         }
+        if let Some(workload) = &self.workload {
+            WorkloadSpec::new(workload.argv().to_vec())?;
+        }
         Ok(())
     }
 
@@ -232,7 +240,7 @@ impl SessionSpec {
     #[must_use]
     pub fn fingerprint(&self) -> String {
         format!(
-            "attempt={}\nimage={}\ncapabilities={}\nworkspace_root={}\nrelocatable={}\nbootstrap={}",
+            "attempt={}\nimage={}\ncapabilities={}\nworkspace_root={}\nrelocatable={}\nworkload={}\nbootstrap={}",
             self.attempt_id,
             self.image_digest,
             self.required_capabilities.canonical_description(),
@@ -240,6 +248,9 @@ impl SessionSpec {
                 .as_ref()
                 .map_or_else(|| "-".to_owned(), ToString::to_string),
             self.relocatable,
+            self.workload
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), WorkloadSpec::canonical_description),
             self.bootstrap.as_ref().map_or_else(
                 || "-".to_owned(),
                 |bootstrap| {

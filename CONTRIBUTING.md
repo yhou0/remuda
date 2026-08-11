@@ -1,6 +1,11 @@
 # Contributing to Remuda
 
-Thank you for helping build a dependable worker fleet for agents.
+Thank you for helping build a dependable host-local runtime toolkit for agents.
+
+Remuda is intentionally one repository with a daemon, CLI, and versioned local protocol.
+Before proposing a new crate, SDK, provider, or repository split, read the [product shape
+ADR](docs/adr/0002-one-repo-runtime-toolkit-and-attacca-boundary.md) and identify the real
+consumer or release boundary that requires it.
 
 ## Before changing code
 

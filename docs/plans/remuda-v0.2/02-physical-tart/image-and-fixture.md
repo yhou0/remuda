@@ -1,0 +1,99 @@
+# Tart guest image and fixture plan
+
+Status: planned
+
+## Goal
+
+Produce one reproducible, digest-pinned Tart image that implements the Remuda guest relay contract
+and one deterministic workload fixture. The image is release evidence, not an undocumented personal
+machine snapshot.
+
+## Image contents
+
+Required:
+
+- supported macOS base and architecture metadata;
+- working Tart guest agent;
+- fixed `/usr/local/libexec/remuda-relay` binary and version command;
+- dedicated relay user/group where feasible;
+- owner-only `/private/var/run/remuda` root prepared at boot;
+- deterministic `remuda-fixture` workload;
+- no baked session descriptor, bootstrap token, attach token, broker credential, or workspace data;
+- manifest containing relay protocol version, image source revision, build tool versions, and
+  supported host/Tart range.
+
+Not required for the first fixture:
+
+- Xcode or iOS simulator payload;
+- Attacca/Codex credentials;
+- arbitrary package installation;
+- general SSH server or remote shell;
+- isolated workspace export.
+
+The first physical fixture should stay small enough to rebuild and cache routinely. A later Attacca
+canary image may layer Codex/Xcode requirements on the proven relay contract.
+
+## Deterministic fixture workload
+
+The fixture accepts no secrets and implements a tiny length-framed request protocol:
+
+| Request | Response/effect |
+|---|---|
+| `PING` | `PONG` with process-start nonce |
+| `ECHO <bytes>` | identical bytes |
+| `WRITE <relative-path> <bytes>` | writes below mounted workspace and returns SHA-256 |
+| `IDENTITY` | returns non-secret session/attempt received from relay |
+| `SILENCE <ms>` | remains healthy and silent for bounded duration |
+| `EXIT <code>` | exits deterministically after flushing evidence |
+
+The process-start nonce is stable for the child lifetime and changes on relaunch. Reconnect tests use
+it to prove they reached the same process.
+
+## Build and publication workflow
+
+1. Validate source tree and dependency checksums.
+2. Build relay and fixture for the guest architecture.
+3. Install into a clean image builder VM.
+4. Remove build credentials, caches, shell history, temporary files, and prior session roots.
+5. Run offline image scan for forbidden markers and private paths.
+6. Push or export under an immutable digest according to Tart licensing/distribution constraints.
+7. Record recipe revision, resulting digest, base identity, size, and supported versions.
+8. Pull on the canary host by digest and run Doctor before allocation.
+
+If unrestricted image redistribution is not legally or operationally acceptable, publish the recipe,
+checksums, verifier, and build receipt. Do not substitute a mutable private tag in public docs.
+
+## Image compatibility manifest
+
+Required readback fields:
+
+- manifest schema version;
+- relay protocol major/minor;
+- fixture protocol version;
+- guest OS/architecture;
+- image recipe commit;
+- expected guest workspace root;
+- maximum descriptor and relay frame sizes;
+- supported features such as `stable_attach_v1`, `private_descriptor_v1`, and
+  `workspace_mount_v1`.
+
+Doctor compares these facts with daemon capabilities before clone whenever the registry/image format
+allows it, and always before workload launch.
+
+## Tests
+
+- image manifest parser and compatibility mismatch;
+- relay binary missing, wrong architecture, wrong permissions, or wrong version;
+- no session files in reusable image;
+- fixture nonce stability across reconnect and change across new attempt;
+- workspace path confinement and symlink rejection;
+- seeded-secret scans before build, after build, during session, and after cleanup;
+- reproducibility comparison or documented non-determinism inventory.
+
+## Acceptance gate
+
+- recipe and fixture source are public in the repository;
+- image identity is immutable and Doctor reports exact compatibility;
+- clean image contains zero forbidden markers/private session files;
+- the fixture supplies every physical test behavior without a network dependency;
+- another supported Mac can obtain/build and verify the same contract from documentation.

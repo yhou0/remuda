@@ -19,6 +19,8 @@ pub enum ValidationError {
     InvalidBootstrapGuestPath,
     /// A bootstrap payload was empty or exceeded its fixed input limit.
     InvalidBootstrapPayload,
+    /// A declared workload command was empty, oversized, or contained unsafe control bytes.
+    InvalidWorkload,
     /// An idempotency key was empty, too long, or unsafe for durable storage.
     InvalidIdempotencyKey,
     /// A host-workspace relative path was empty, absolute, or contained an unsafe component.
@@ -40,6 +42,7 @@ impl fmt::Display for ValidationError {
             Self::InvalidBootstrapExpiry => formatter.write_str("invalid bootstrap expiry"),
             Self::InvalidBootstrapGuestPath => formatter.write_str("invalid bootstrap guest path"),
             Self::InvalidBootstrapPayload => formatter.write_str("invalid bootstrap payload"),
+            Self::InvalidWorkload => formatter.write_str("invalid workload command"),
             Self::InvalidIdempotencyKey => formatter.write_str("invalid idempotency key"),
             Self::InvalidWorkspacePath => formatter.write_str("invalid relative workspace path"),
             Self::InvalidWorkspaceRoot => formatter.write_str("invalid absolute workspace root"),

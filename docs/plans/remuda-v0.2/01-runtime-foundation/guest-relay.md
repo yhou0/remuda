@@ -1,0 +1,138 @@
+# Guest single-workload relay plan
+
+Status: planned; DEC-103 recommended
+
+## User guarantee
+
+One Remuda session launches at most one guest workload. Client detach, client reconnect, or host
+daemon restart reconnects to that same process and byte stream; it never creates a second child.
+
+The relay is transport infrastructure. It does not interpret Codex JSON-RPC, approvals, turns,
+heartbeats, or task completion.
+
+## Relay state machine
+
+```text
+Absent
+  -> Bootstrapping
+  -> StartingChild
+  -> Ready
+  -> Attached <-> Ready
+  -> Stopping
+  -> Stopped
+
+Bootstrapping | StartingChild | Ready | Attached -> Failed
+```
+
+Rules:
+
+- `Bootstrapping` is entered only after a valid private descriptor;
+- the session/attempt tuple has one owner-only directory and one endpoint;
+- `StartingChild` may create exactly one child PID/process group;
+- a second bootstrap for the same exact identity returns existing state and never launches;
+- a bootstrap with conflicting attempt/workload returns conflict;
+- client detach returns `Attached -> Ready` while the child remains alive;
+- workload exit makes the relay terminal and retains bounded exit status;
+- stop is idempotent and removes child, socket, private files, and directory only after absence proof.
+
+## Stable endpoint
+
+Recommended guest layout:
+
+```text
+/private/var/run/remuda/<session-id>/
+  relay.sock        mode 0600
+  descriptor.json   mode 0600, removed after accepted launch if no longer required
+  bootstrap         mode 0600, removed at the earliest safe lifecycle point
+  state.json        mode 0600, non-secret bounded relay state
+```
+
+The guest path is image-owned, never host-workspace-owned. Names are derived through a confined
+identifier encoder; symlinks and pre-existing directories with wrong ownership/mode fail closed.
+
+## Attach protocol
+
+Each host attach invokes the fixed relay attach entrypoint and sends one bounded private attach
+frame containing session ID, attempt ID, and a one-use relay capability or proof derived by the
+daemon. The relay returns:
+
+```text
+REMUDA_RELAY_ATTACHED v1 <session-id> <attempt-id>\n
+```
+
+Only after exact acknowledgement does the provider bridge opaque bytes. The acknowledgement is
+consumed and never reaches the workload or caller.
+
+The first supported relay provides sequential attachment. Concurrent second attachment returns a
+typed busy result; multi-observer broadcast and terminal multiplexing are deferred.
+
+## Stream semantics
+
+- input and output preserve byte order and content;
+- zero-length public attach frame half-closes only the caller direction defined by the v2 protocol;
+- caller disconnect does not close the child unless explicit cancellation/stop policy says so;
+- workload stdout buffering is bounded; a disconnected slow consumer cannot create unbounded guest
+  memory use;
+- the relay defines an explicit bounded retained-output policy or returns data-loss evidence after a
+  detach gap; it must not silently claim byte-perfect replay it cannot provide;
+- healthy silence has no semantic idle timeout by default;
+- child exit status and bounded stderr diagnostic are inspectable without exposing private bytes.
+
+## Restart reconciliation
+
+After daemon restart:
+
+1. load the durable session and immutable relay identity;
+2. inspect Tart VM existence;
+3. invoke the relay inspect entrypoint without starting a child;
+4. require exact session/attempt/workload fingerprint evidence;
+5. retain Running only when child and endpoint are alive;
+6. expose a new attach capability and reconnect;
+7. otherwise enter Stopping/Failed and compensate; never launch a replacement under the same
+   attempt.
+
+## Security boundaries
+
+- relay runs as a dedicated non-admin guest user when the image permits;
+- per-session paths reject symlinks and ownership/mode mismatch;
+- bootstrap and attach capabilities are redacted and time/attempt scoped;
+- workload cannot ask the relay to start arbitrary additional commands;
+- public attach data cannot be parsed as a relay control frame after acknowledgement;
+- resource limits cover frame size, retained output, child count, descriptor count, and shutdown
+  deadline.
+
+## Failure and compensation
+
+| Failure | Durable result | Cleanup |
+|---|---|---|
+| duplicate identical bootstrap | existing relay state | no new child |
+| conflicting bootstrap | author-actionable conflict | preserve original; no new child |
+| child early exit | terminal workload failure | remove private bootstrap; preserve bounded exit evidence |
+| attach identity mismatch | attach failure | keep or stop original according to security policy; expose no bytes |
+| relay absent while VM alive | workload transport lost | stop VM; new attempt required |
+| relay stop timeout | Stopping | retain capacity and retry cleanup |
+| daemon dies while attached | relay remains Ready/Attached with bounded detach handling | next daemon inspects/reattaches |
+| VM externally deleted | terminal provider loss | no replacement workload |
+
+## Implementation slices
+
+1. relay protocol/state model and pure transition tests;
+2. local Unix-socket relay fixture with deterministic child;
+3. provider fake-executable composition;
+4. durable inspect and restart reconciliation;
+5. Tart image integration;
+6. physical reconnect, loss, and cleanup receipts.
+
+## Required tests
+
+GR-001 through GR-033 cover state transitions, single launch, identity conflicts, byte integrity,
+half-close, detach/reconnect, silence, output bounds, child exit, daemon restart, VM loss, stop retry,
+permissions, symlinks, and secret scans.
+
+## Acceptance gate
+
+- process-count evidence proves one child before and after every reconnect;
+- daemon restart reattaches without relaunch;
+- the implementation states its detach-gap output guarantee and tests it honestly;
+- wrong/conflicting identities expose zero workload bytes;
+- repeated stop removes relay endpoint, child, private state, VM, and capacity slot.

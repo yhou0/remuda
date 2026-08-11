@@ -7,6 +7,7 @@ mod capability;
 mod error;
 mod provider;
 mod session;
+mod workload;
 mod workspace;
 
 pub use bootstrap::{
@@ -22,6 +23,9 @@ pub use provider::{
 pub use session::{
     AttachToken, AttachTokenHash, AttemptId, FailureClass, OperationResult, SessionId,
     SessionPhase, SessionRecord, SessionSpec,
+};
+pub use workload::{
+    MAX_WORKLOAD_ARGUMENT_BYTES, MAX_WORKLOAD_ARGUMENTS, MAX_WORKLOAD_TOTAL_BYTES, WorkloadSpec,
 };
 pub use workspace::{WorkspacePath, WorkspaceRoot};
 
@@ -47,6 +51,7 @@ mod tests {
             required_capabilities: CapabilitySet::new(),
             workspace_root: None,
             relocatable: false,
+            workload: None,
             bootstrap: None,
         };
         assert_eq!(spec.validate(), Err(ValidationError::MutableImageReference));

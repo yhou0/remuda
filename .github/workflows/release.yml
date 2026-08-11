@@ -1,0 +1,64 @@
+name: Release macOS preview
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: aarch64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85.0
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build release binaries
+        run: cargo build --locked --release --target "${{ matrix.target }}" -p remuda -p remudad
+      - name: Package and checksum
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p "dist/staging"
+          cp "target/${TARGET}/release/remuda" "dist/staging/remuda"
+          cp "target/${TARGET}/release/remudad" "dist/staging/remudad"
+          tar -C dist/staging -czf "dist/remuda-${TAG}-${ARCH}.tar.gz" remuda remudad
+          shasum -a 256 "dist/remuda-${TAG}-${ARCH}.tar.gz" > "dist/remuda-${TAG}-${ARCH}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.arch }}
+          path: dist/remuda-${{ github.ref_name }}-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Remuda ${{ github.ref_name }}
+          prerelease: true
+          generate_release_notes: true
+          files: dist/*

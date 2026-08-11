@@ -1,27 +1,36 @@
 # Remuda product scope and implementation roadmap
 
-Status: active implementation checkpoint and product-readiness challenge; v0.2 boundary remains proposed
+Status: active implementation checkpoint and product-readiness challenge; v0.2 runtime boundary is
+accepted, while physical release guarantees remain proposed
 
-Date: 2026-08-05  
+Date: 2026-08-11
 Scope: a small, host-local execution daemon for starting, attaching to, inspecting, and reliably cleaning up one isolated workload session.
 
 ## Current implementation checkpoint
 
 - Phase 1 Mock control-plane, v2 Hello-first protocol, durable `sessions.v5` migration,
   reconnecting `AttachSession`, workspace authority, and the redacted Mock bootstrap seam are
-  implemented and green at the public daemon boundary: 132 tests pass across the workspace, including
+  implemented at the public daemon boundary. The workspace currently discovers 138 tests, including
   the public single-slot `capacity_busy` admission and Stop→reuse E2E, the short-lived Tart `run`
   failure compensation E2E, the explicit long-silence attach policy test, and a real `remuda attach`
   CLI subprocess E2E. The thin `remuda attach` command now exposes the authenticated raw stream
-  without interpreting workload protocol bytes.
+  without interpreting workload protocol bytes. The v0.2 workload argument contract and exact
+  Tart guest readiness handshake are now covered at the wire/provider boundary. A timing-sensitive
+  fake-Tart negative test was stabilized by separating its identity failure from an unnecessarily
+  short general clone timeout; three consecutive full local runs now pass all 138 tests across 21
+  suites. Clean CI evidence remains the final baseline gate. Physical image execution remains open.
 - Phase 2A now has a successful narrow physical Tart receipt: a digest-pinned VM cloned and booted,
   guest-agent readiness was verified, opaque attach/reconnect carried bytes, the host-mounted
   workspace was read, and `StopSession` reclaimed the VM. The same run found and fixed two real
   provider defects: Tart table-row parsing and early attach acknowledgement before guest-agent
   readiness. A declared workload, bootstrap, capacity-one reuse, and restart matrix remain open.
-- The fetched upstream Symphony baseline is recorded in the consumer compatibility profile. The
-  production Attach bridge now has no implicit idle cutoff; an operator can opt into a bounded
-  transport timeout, while Symphony retains turn/stall and retry authority.
+- The active Attacca/Symphony baseline at `af99b8da` is materially more capable than the earlier
+  upstream snapshot. Its current `symphony-runnerd` owns a JSON-line protocol, session lifecycle,
+  workspace leases/export, guest broker and AuthBridge inputs, remote stdio proxying, protocol and
+  binary identity, janitor/retention behavior, and physical deploy canaries. A direct protocol swap
+  is therefore not credible. The evidence and staged replacement boundary are recorded in the
+  [runnerd gap analysis](symphony-runnerd-gap-analysis.md) and
+  [Attacca integration plan](attacca-integration-plan.md).
 - The first Milestone A usability slice is now implemented: no-argument and `--help` invocations
   show a command map, `help COMMAND` gives focused usage, and the help text explicitly labels the
   legacy lease and readiness-only MCP entrypoint. The plan's equally simple example-wrapper option
@@ -30,20 +39,51 @@ Scope: a small, host-local execution daemon for starting, attaching to, inspecti
   identity, UDS Hello, start, attach/reconnect, workspace list/read, stop, and temporary state
   cleanup without Tart. The supported surface and explicit blockers are summarized in
   [docs/limitations.md](limitations.md).
-- Immediate next slice: turn the physical transport canary into a reproducible guest-image contract
-  with one declared workload, exact workload readiness, guest-side bootstrap, and a workspace
-  result written by that workload. Do not add another broad protocol surface before capacity-one
-  reuse and restart reconciliation are green on the same physical path. In parallel, keep the Mock
-  path as a ten-minute, copy-paste onboarding experience so contributors can learn and test the
-  lifecycle without owning Apple hardware. The Symphony connector remains later work and must
-  first pass response-loss/restart, capacity wait/no-fallback, terminal cleanup, and post-side-
-  effect new-attempt tests through the public API.
+- Immediate next slice: repair the declared-workload contract before another physical claim. A real
+  workload currently has no defined source for the session/attempt identity it must acknowledge,
+  because public argv and ordinary environment are intentionally excluded and bootstrap delivery
+  happens after readiness. The normalized workload also lives only in the Tart provider's memory,
+  and `tart exec -i` is not a daemon-restart-safe endpoint. Define a bounded provider-private launch
+  descriptor, persist the workload contract, and add a guest-resident single-workload relay before
+  running the physical capacity-one slice. In parallel, build only the language-neutral Attacca
+  compatibility corpus; the production adapter waits for the same physical/restart gates. Keep the
+  Mock path as a ten-minute evaluation experience and follow the separate
+  [open-source adoption plan](open-source-adoption-plan.md).
+
+The detailed implementation sequence, component plans, stable task IDs, comprehensive test catalog,
+and requirements traceability live in the
+[Remuda v0.2 implementation plan set](plans/remuda-v0.2/README.md). That plan set is the execution
+index; this document remains the product boundary and milestone authority.
+
+## Product shape decision
+
+The product scope is intentionally narrower than a general platform SDK. Remuda is one repository
+and one Cargo workspace containing three public-facing layers:
+
+1. `remudad`: the production host-local lifecycle owner;
+2. `remuda`: the reference CLI and protocol client;
+3. the versioned framed Unix-socket protocol for cross-language consumers.
+
+`remuda-core` and `remuda-wire` remain focused reusable Rust modules. They are not yet a broad
+stable SDK family, and the project will not split them into separate repositories in v0.2. A typed
+Rust client crate is only justified if a real Rust consumer demonstrates that the CLI and protocol
+boundary are insufficient.
+
+Attacca/Symphony is the first external consumer target. Its Elixir control plane remains the owner
+of tracker state, dispatch, retry, host selection, continuation, and task outcome. Its adapter must
+use the public protocol and must not embed `remudad` or depend on private Rust APIs. This keeps the
+daemon's restart, capacity, attach, and cleanup guarantees intact while preserving Attacca's
+existing authority boundaries.
+
+Distribution follows the same scope: GitHub Releases provide the two macOS binaries and checksums;
+source builds remain available; crates.io waits for a real supported Rust consumer and an explicit
+API compatibility policy.
 
 ## Product-readiness challenge
 
 The current work demonstrates unusually careful lifecycle and failure reasoning, but it is still
 optimized for proving an implementation rather than helping a new user accomplish a job. Remuda
-should describe itself as a **runtime kernel prototype** until a real Tart workload completes the
+should describe itself as a **narrow runtime toolkit prototype** until a real Tart workload completes the
 published lifecycle. Test count, protocol breadth, and design-document depth are valuable evidence;
 none of them is a substitute for first-use success.
 
@@ -53,8 +93,9 @@ none of them is a substitute for first-use success.
 |---|---|---|
 | The quickstart builds two binaries with `cargo run` and requires users to coordinate terminals, a socket, a long digest, attempt identity, idempotency identity, capabilities, and token handling. | The first success teaches internal protocol fields before it demonstrates user value. | Add one guided local demo command and a short manual equivalent; generate safe local identifiers and fixtures where they are not the lesson. |
 | The Mock provider proves lifecycle behavior but does not run the declared workload; the physical Tart canary now proves transport and workspace reads but still uses `/bin/cat` rather than a declared workload. | The project has a truthful control-plane canary, but not yet a useful task result for a newcomer. | Keep Mock explicitly labeled as a simulator and make a guest-image workload plus workspace write the next product gate. |
+| The declared workload must acknowledge session and attempt identity before bootstrap delivery, but neither public argv nor ordinary environment carries those values. Its normalized argv is also only provider memory. | The fake executable can hard-code an identity that a real image cannot discover, and daemon restart can change the attached workload. | Add a private pre-readiness launch descriptor, durable normalized workload state, and a guest-resident reconnectable single-workload relay before the next physical claim. |
 | Installation, service management, upgrade, uninstall, troubleshooting, and release artifacts are deferred to the final phase. | These concerns will expose configuration and state-ownership problems too late. | Introduce an installable developer preview and service lifecycle tests before finishing the long-tail fault matrix. |
-| The name and README lead with a "worker fleet", but v0.2 deliberately owns one host and no scheduling. | Users may arrive expecting host selection, pooling, or a control plane and leave disappointed. | Lead with "reliable host-local session runtime"; describe a fleet as the composition enabled by callers, not a current built-in feature. |
+| The repository contains Rust modules, a daemon, a CLI, a protocol, and a release workflow while v0.2 deliberately owns one host and no scheduling. | New users may mistake implementation layers for separate products or expect a fleet control plane. | Present one runtime toolkit with three public surfaces—daemon, CLI, and protocol—and keep the Rust crates as implementation modules until a real consumer needs a stable SDK. |
 | Progress is summarized primarily by test totals and protocol cases. | A rising test count can conceal that no external user outcome has become possible. | Track release gates by user journeys, elapsed onboarding time, cleanup evidence, and independently repeatable receipts. |
 | The physical validation path depends on scarce disk, a large image, and a timeout-policy decision on one host. | The central product claim has a single-person, single-machine bottleneck. | Publish a minimal image contract, required free-space budget, cache policy, canary-host checklist, and repeatable tagged L3 command. |
 | The CLI returns dense JSON and a one-line usage error, and `mcp serve` is only a readiness stub. | Discovery and recovery require reading source or design documents; the placeholder may also be mistaken for an integration. | Add structured help, actionable errors, human and JSON output modes, and keep MCP experimental and unadvertised until it executes a real lifecycle. |
@@ -121,11 +162,14 @@ scope.
 
 Deliverables:
 
-1. Define and publish a minimal versioned guest-image contract containing readiness, one workload
-   launcher, attach transport, bootstrap target, and host-mounted workspace expectations.
+1. Define and publish a minimal versioned guest-image contract containing a private pre-readiness
+   launch descriptor, one single-workload relay, attach transport, bootstrap target, and host-mounted
+   workspace expectations.
 2. Make `doctor` validate Tart version, architecture, image availability, free-space headroom,
    configured capacity, state/socket permissions, and the workload transport without changing state.
-3. Implement one declared workload through physical guest readiness and exact identity acknowledgement.
+3. Persist the normalized workload and launch identity, then implement one declared workload through
+   physical guest readiness and exact identity acknowledgement without public argv/environment
+   identity injection.
 4. Complete attach, disconnect/reconnect, host-to-guest and guest-to-host workspace visibility, and
    stop/delete with capacity-one reuse.
 5. Provide a tiny echo or JSON-RPC fixture whose successful result is visible in the authoritative
@@ -138,6 +182,8 @@ Acceptance gates:
   socket, or occupied capacity slot.
 - Wrong identity, early workload exit, and client disconnect produce typed outcomes without a false
   ready state.
+- A daemon restart reattaches to the same guest workload; it never falls back to `/bin/cat` or starts
+  a second workload for the same attempt.
 - The L3 receipt records image digest, Tart version, free-space budget, elapsed startup time, and
   workspace-preservation evidence.
 
@@ -171,18 +217,24 @@ undocumented adapter.
 
 Deliverables:
 
-1. Publish generated protocol examples, compatibility rules, typed failure guidance, and a small Rust
-   client library only if the CLI/JSON boundary proves insufficient.
-2. Build the thin Symphony adapter outside the daemon authority boundary.
-3. Exercise response loss, caller restart, reattach, capacity wait, cancellation, terminal cleanup
-   ordering, and new-attempt failover after side effects.
-4. Run one real long-lived agent canary twice from the public consumer boundary.
+1. Publish the language-neutral compatibility corpus, exact attempt lookup/replay rules, typed
+   failure mapping, and process-level conformance driver. Do not introduce a general SDK from
+   abstraction alone.
+2. Build the disabled-by-default Attacca adapter outside the daemon authority boundary, reusing
+   Attacca's current host selection, SSH tunnel, workspace placement, broker, and result owners.
+3. Exercise response loss, caller and daemon restart, guest-relay reattach, capacity wait,
+   cancellation, terminal cleanup ordering, credential revocation, and new-attempt failover after
+   side effects.
+4. Run one zero-token physical fixture and one real long-lived agent canary twice from the public
+   consumer boundary, following the [bounded rollout plan](attacca-integration-plan.md).
 
 Acceptance gates:
 
 - The adapter contains no hidden host fallback, duplicate retry owner, or workspace deletion shortcut.
 - A caller restart recovers or explicitly stops the existing immutable attempt before dispatching
   another.
+- Existing runnerd attempts retain their original owner; no live attempt migrates between daemons,
+  and rollback affects new dispatch only.
 - An integrator can distinguish author error, unsatisfied capability, busy capacity, transient
   infrastructure, and terminal workload failure without parsing log text.
 
@@ -216,7 +268,7 @@ Acceptance gates:
 - central host registry, scheduler, or web UI;
 - dynamic provider plugins;
 - arbitrary multi-command exec;
-- general MCP server or broad SDK family;
+- general MCP server, broad SDK family, or separate repository;
 - artifact service, workspace synchronization, snapshotting, or checkpointing;
 - performance optimization not tied to measured startup, attach, or cleanup budgets.
 
@@ -225,7 +277,12 @@ the single-host Tart experience has demonstrated repeatable user value.
 
 ## Executive decision
 
-Remuda v0.2 will be a **host-local isolated-session runtime**, not a fleet scheduler, CI system, cloud control plane, credential broker, image builder, or general remote-shell service.
+Remuda v0.2 will be a **host-local isolated-session runtime toolkit**, not a fleet scheduler, CI
+system, cloud control plane, credential broker, image builder, or general remote-shell service.
+
+The toolkit has one repository, one daemon owner, one reference CLI, and one versioned local
+protocol. This is a product boundary decision, not a promise that every internal crate is already
+a stable public library.
 
 The release has one production provider, Tart, and one primary outcome:
 
@@ -250,7 +307,10 @@ caller-selected host
  one workload process + one authoritative workspace
 ```
 
-The product is valuable when a workload lasts longer than one shell command, may need reattachment, carries bounded session authority, and must not leak capacity or workspace state after interruption.
+The product is valuable when a workload lasts longer than one shell command, may need reattachment,
+carries bounded session authority, and must not leak capacity or workspace state after interruption.
+The CLI makes that boundary discoverable, the daemon owns it, and the protocol makes it usable from
+Attacca and other languages.
 
 ## User guarantee
 
@@ -508,11 +568,13 @@ Credential minting, refresh, provider policy, and revocation services remain ext
 
 Remuda does not implement SSH orchestration in v0.2. A caller may forward the UDS using its existing secure transport. The daemon remains unaware of remote usernames, host registries, VPNs, keys, tunnels, or reconnect policy.
 
-### Symphony consumer compatibility profile
+### Attacca/Symphony consumer compatibility profile
 
-Upstream baseline: `openai/symphony` `main` at `f8e8b8a` (2026-07-24). Remuda remains an
-execution substrate; Symphony remains authoritative for tracker state, issue claims, retry queues,
-host selection, continuation turns, and terminal workspace cleanup.
+Active comparison baseline: `vialytics/symphony` `vialytics-runtime` at `af99b8da` (2026-08-11).
+Remuda remains an execution substrate; Attacca remains authoritative for tracker state, issue
+claims, retry queues, host selection, continuation turns, credential issuance/revocation, and task
+outcome. The earlier `openai/symphony` snapshot is useful history but is no longer sufficient as a
+compatibility target.
 
 The first supported consumer mapping must preserve these boundaries:
 
@@ -535,9 +597,15 @@ The first supported consumer mapping must preserve these boundaries:
 - Symphony currently does not restore live scheduler sessions after restart, while Remuda does
   persist provider-backed sessions. A connector restart therefore reconciles InspectSessions
   before fresh dispatch and must explicitly reattach or stop an existing matching attempt.
+- Existing `symphony-runnerd` also supplies workspace leases/export, guest broker/AuthBridge
+  coordinates, a remote stdio proxy, protocol/build identity, retention/janitor behavior, and
+  physical deployment canaries. The first Remuda canary replaces only the host-mounted Tart profile;
+  every other capability is explicitly adapter-owned or deferred in the gap analysis.
 
 This profile does not add Symphony, tracker polling, SSH host pools, or retry scheduling to
-`remudad`. It defines the L4 consumer contract for a future thin adapter.
+`remudad`. It defines the L4 consumer contract for a future thin adapter. See the
+[gap analysis](symphony-runnerd-gap-analysis.md) and the
+[implementation plan](attacca-integration-plan.md) for the replacement sequence.
 
 ## Sources of truth
 
@@ -562,7 +630,9 @@ Keep the existing workspace small:
 - `remudad`: admission, durable state, Tart implementation, workspace reader, bootstrap delivery, reconciliation, janitor, UDS server.
 - `remuda`: thin CLI and diagnostic client.
 
-Do not extract provider plugins, a client SDK family, or a control-plane crate until a second production backend proves the need.
+Do not extract provider plugins, a client SDK family, or a control-plane crate until a second real
+consumer or production backend proves the need. Keep Attacca integration at the public protocol
+boundary and in its own adapter.
 
 ## Delivery plan
 
@@ -757,12 +827,15 @@ Every backlog item includes its tests and cannot be split into “implementation
 6. Implement mock attach only after wrong-identity, early-close, reconnect, and byte-integrity E2E scenarios exist.
 7. Implement workspace list/stat/read only after traversal, symlink, size, disappearance, and wrong-authority E2E scenarios exist. (The descriptor-safe mock L0/L1 slice is complete; physical mount coverage remains pending.)
 8. Implement Tart command execution only after fake-executable argv, timeout, partial-side-effect, and compensation E2E scenarios exist.
-9. Implement physical guest readiness and attach only after tagged clone/boot/attach/forced-failure scenarios are runnable on the canary host.
+9. Implement physical guest readiness and attach only after the private launch descriptor,
+   restart-safe guest relay, durable workload migration, and tagged clone/boot/attach/forced-failure
+   scenarios are runnable on the canary host.
 10. Implement reconciliation and janitor only after stale-state, external-loss, active-lease, late-writer, TTL, workspace-preservation, and slot-reuse E2E scenarios exist.
 11. Implement bootstrap delivery only after seeded-marker leakage scans and delivery/removal failure scenarios exist.
 12. Close v0.2 only after capacity-one physical and real-workload E2E matrices, clean-machine onboarding, and rollback rehearsal all have current receipts.
-13. Add the Symphony consumer adapter only after restart/replay, long-silence, capacity wait,
-    terminal cleanup ordering, and side-effected failover tests are red through the public API.
+13. Publish the compatibility corpus after the physical workload contract is executable; add the
+    Attacca adapter only after restart/replay, long-silence, capacity wait, terminal cleanup ordering,
+    credential revocation, and side-effected failover tests are red through the public API.
 
 ## Explicit non-goals
 
@@ -852,6 +925,9 @@ If fewer than three answers are yes, keep the feature outside the core and outsi
 | Capacity pressure causes silent fallback or duplicate cross-host work | Typed `capacity_busy`; wait/requeue, and require a new attempt after side effects. |
 | Hypothetical backends inflate the first release | Paper mappings only; Tart remains the sole implementation. |
 | Physical behavior diverges from mocks | Capacity-one physical smoke and real workload canaries are release gates. |
+| A fake workload can hard-code readiness identity that a real image cannot receive safely | Define and negative-test one bounded private pre-readiness launch descriptor; public argv and ordinary environment remain forbidden. |
+| A daemon restart loses the in-memory workload or opens a second `tart exec` process | Persist normalized launch state and require a guest-resident single-workload relay before claiming restart-safe attach. |
+| Migration creates dual ownership between Remuda and `symphony-runnerd` | Route only new attempts, assign exactly one daemon per attempt, and make rollback affect new dispatch only. |
 | Tests mirror implementation details and miss broken user behavior | Acceptance tests enter through the public daemon/client boundary and assert external outcomes. |
 | E2E work is deferred until the end | Every backlog slice begins with failing E2E acceptance and cannot close without its evaluation receipt. |
 
@@ -878,7 +954,7 @@ If fewer than three answers are yes, keep the feature outside the core and outsi
 | docs_skills_authoring | yes | Quickstart, service template, image contract, runbook, troubleshooting, threat model, and compatibility policy ship together. | task: phase 4 | docs |
 | pqi_gate | yes | Each phase reports reliability, state integrity, evidence, operability, maintainability, and delivery delta. | validation: phase closeout | quality |
 | implementation_sequence | yes | Contract precedes mock; mock precedes Tart; Tart precedes physical canary; canary precedes public release. | task: Delivery plan | program |
-| open_questions | yes | Exact framed encoding, legacy-store migration window, symlink policy, and public protocol compatibility window remain Phase 0 decisions. Bootstrap payloads are fixed at 32 KiB. | doc: Phase 0 decision log | project owner |
+| open_questions | yes | The private launch-descriptor transport, guest relay protocol, supported build-capability identity, and minimum Attacca bridge coordinates remain the next decisions. Bootstrap payloads stay fixed at 32 KiB; framing and symlink policy are already decided. | doc: `symphony-runnerd-gap-analysis.md`; doc: `attacca-integration-plan.md` | project owner |
 
 ## Decision checkpoint
 

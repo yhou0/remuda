@@ -20,6 +20,7 @@ fn spec() -> SessionSpec {
         required_capabilities: CapabilitySet::new().with_fact("os", "darwin"),
         workspace_root: None,
         relocatable: false,
+        workload: None,
         bootstrap: None,
     }
 }

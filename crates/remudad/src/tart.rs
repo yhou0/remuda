@@ -1,6 +1,6 @@
 use remuda_core::{
     CapabilitySet, CreatedSession, DoctorCheck, Durability, Isolation, Provider, ProviderError,
-    ProviderEvent, ProviderSession, SessionId, SessionPhase, SessionSpec,
+    ProviderEvent, ProviderSession, SessionId, SessionPhase, SessionSpec, WorkloadSpec,
 };
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,7 @@ pub struct TartProvider {
     config: TartConfig,
     launched: Mutex<BTreeMap<SessionId, Child>>,
     attached: Mutex<BTreeMap<SessionId, Child>>,
+    workloads: Mutex<BTreeMap<SessionId, WorkloadSpec>>,
 }
 
 impl TartProvider {
@@ -75,6 +76,7 @@ impl TartProvider {
             config,
             launched: Mutex::new(BTreeMap::new()),
             attached: Mutex::new(BTreeMap::new()),
+            workloads: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -334,6 +336,14 @@ impl Provider for TartProvider {
             let _ = self.reap_launch(id);
             return Err(error);
         }
+        if let Some(workload) = spec.workload.clone() {
+            self.workloads
+                .lock()
+                .map_err(|_| {
+                    ProviderError::Unavailable("Tart workload registry is unavailable".into())
+                })?
+                .insert(id.clone(), workload);
+        }
         Ok(CreatedSession {
             resource_id: name,
             guest_cwd: self.config.guest_cwd.clone(),
@@ -356,7 +366,14 @@ impl Provider for TartProvider {
             self.execute(&["delete", &name])?;
         }
         self.reap_attachment(id)?;
-        self.reap_launch(id)
+        self.reap_launch(id)?;
+        self.workloads
+            .lock()
+            .map_err(|_| {
+                ProviderError::Unavailable("Tart workload registry is unavailable".into())
+            })?
+            .remove(id);
+        Ok(())
     }
 
     fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
@@ -401,9 +418,28 @@ impl Provider for TartProvider {
         // bounded one-shot command is the provider-level readiness handshake; only after it
         // succeeds do we expose the long-lived opaque stream to the daemon.
         self.wait_for_guest_agent(&name)?;
+        let workload = self
+            .workloads
+            .lock()
+            .map_err(|_| {
+                ProviderError::Unavailable("Tart workload registry is unavailable".into())
+            })?
+            .get(id)
+            .cloned();
+        let declared_workload = workload.is_some();
+        let workload_arguments = workload.map_or_else(
+            || vec!["/bin/cat".to_owned()],
+            |workload| workload.argv().to_vec(),
+        );
+        let mut exec_arguments = vec!["exec".to_owned(), "-i".to_owned(), name.clone()];
+        exec_arguments.extend(workload_arguments);
+        let exec_arguments = exec_arguments
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         let mut command = Command::new(&self.config.binary);
         command
-            .args(["exec", "-i", &name, "/bin/cat"])
+            .args(&exec_arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -413,7 +449,7 @@ impl Provider for TartProvider {
             .stdin
             .take()
             .ok_or_else(|| ProviderError::Unavailable("cannot capture Tart exec stdin".into()))?;
-        let mut child_stdout = child
+        let child_stdout = child
             .stdout
             .take()
             .ok_or_else(|| ProviderError::Unavailable("cannot capture Tart exec stdout".into()))?;
@@ -428,15 +464,98 @@ impl Provider for TartProvider {
             let _ = io::copy(&mut input, &mut child_stdin);
             drop(child_stdin);
         });
+        let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
+        let ready_session_id = id.clone();
+        let ready_attempt_id = attempt_id.clone();
         thread::spawn(move || {
-            let _ = io::copy(&mut child_stdout, &mut output);
+            let mut reader = std::io::BufReader::new(child_stdout);
+            if declared_workload {
+                let readiness = read_ready_line(&mut reader).and_then(|line| {
+                    validate_ready_line(&line, &ready_session_id, &ready_attempt_id)
+                });
+                let failed = readiness.is_err();
+                let _ = ready_sender.send(readiness);
+                if failed {
+                    return;
+                }
+            }
+            let _ = io::copy(&mut reader, &mut output);
             let _ = output.shutdown(std::net::Shutdown::Both);
         });
+        if declared_workload {
+            match ready_receiver.recv_timeout(self.config.command_timeout) {
+                Ok(Ok(())) => {}
+                Ok(Err(evidence)) => {
+                    let _ = terminate_process_group(&mut child);
+                    let _ = child.wait();
+                    return Err(ProviderError::Unavailable(evidence));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let _ = terminate_process_group(&mut child);
+                    let _ = child.wait();
+                    return Err(ProviderError::Unavailable(format!(
+                        "workload readiness acknowledgement timed out after {} ms",
+                        self.config.command_timeout.as_millis()
+                    )));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let _ = terminate_process_group(&mut child);
+                    let _ = child.wait();
+                    return Err(ProviderError::Unavailable(
+                        "workload readiness channel closed before acknowledgement".into(),
+                    ));
+                }
+            }
+        }
         self.remember_attachment(id, child)?;
         Ok(remuda_core::ProviderAttachment {
             attempt_id: attempt_id.clone(),
             stream: client,
         })
+    }
+}
+
+const MAX_READY_LINE_BYTES: usize = 512;
+
+fn read_ready_line(reader: &mut impl Read) -> Result<String, String> {
+    let mut bytes = Vec::with_capacity(64);
+    let mut byte = [0_u8; 1];
+    loop {
+        let count = reader
+            .read(&mut byte)
+            .map_err(|error| format!("cannot read workload readiness acknowledgement: {error}"))?;
+        if count == 0 {
+            return Err("workload closed before readiness acknowledgement".into());
+        }
+        bytes.push(byte[0]);
+        if bytes.len() > MAX_READY_LINE_BYTES {
+            return Err("workload readiness acknowledgement exceeds 512 bytes".into());
+        }
+        if byte[0] == b'\n' {
+            return String::from_utf8(bytes)
+                .map_err(|_| "workload readiness acknowledgement is not UTF-8".into());
+        }
+    }
+}
+
+fn validate_ready_line(
+    line: &str,
+    session_id: &SessionId,
+    attempt_id: &remuda_core::AttemptId,
+) -> Result<(), String> {
+    let fields: Vec<_> = line.split_whitespace().collect();
+    if fields.len() == 4
+        && fields[0] == "REMUDA_READY"
+        && fields[1] == "v1"
+        && fields[2] == session_id.as_str()
+        && fields[3] == attempt_id.as_str()
+    {
+        Ok(())
+    } else {
+        Err(
+            "workload readiness acknowledgement did not match the requested session and attempt"
+                .into(),
+        )
     }
 }
 
@@ -532,6 +651,7 @@ mod tests {
     use super::*;
     use remuda_core::{AttemptId, CapabilitySet};
     use std::fs;
+    use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
@@ -593,6 +713,7 @@ mod tests {
             required_capabilities: CapabilitySet::new(),
             workspace_root: None,
             relocatable: false,
+            workload: None,
             bootstrap: None,
         }
     }
@@ -805,5 +926,105 @@ fi
             panic!("malformed provider identity must be transient infrastructure");
         };
         assert!(evidence.contains("invalid Remuda VM name"), "{evidence}");
+    }
+
+    #[test]
+    fn declared_workload_requires_exact_guest_identity_before_streaming_bytes() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+for argument in "$@"; do
+  printf '%s\n' "$argument" >> "$0.calls"
+done
+printf '%s\n' -- >> "$0.calls"
+case "$1" in
+  clone) exit 0 ;;
+  run) sleep 5 ;;
+  list) printf '%s\n' remuda-ses_fake_tart ;;
+  exec)
+    if [ "$3" = "/usr/bin/true" ] || [ "$4" = "/usr/bin/true" ]; then exit 0; fi
+    printf '%s\n' 'REMUDA_READY v1 ses_fake_tart att-fake-tart'
+    cat
+    ;;
+  stop|delete) exit 0 ;;
+esac
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+        let mut workload_spec = spec();
+        workload_spec.workload = Some(
+            WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into()])
+                .expect("valid declared workload"),
+        );
+        provider
+            .create(&session_id(), &workload_spec)
+            .expect("create physical workload fixture");
+
+        let attachment = provider
+            .attach(
+                &session_id(),
+                &AttemptId::parse("att-fake-tart").expect("valid attempt"),
+            )
+            .expect("exact readiness acknowledgement opens the stream");
+        let mut input = attachment.stream.try_clone().expect("clone stream");
+        let mut output = attachment.stream;
+        input.write_all(b"payload").expect("write workload input");
+        input
+            .shutdown(std::net::Shutdown::Write)
+            .expect("half-close workload input");
+        let mut bytes = Vec::new();
+        output
+            .read_to_end(&mut bytes)
+            .expect("read workload output");
+        assert_eq!(bytes, b"payload");
+        provider
+            .destroy(&session_id())
+            .expect("cleanup workload fixture");
+        assert!(
+            fake.calls()
+                .contains("exec\n-i\nremuda-ses_fake_tart\n/usr/local/bin/remuda-fixture\n--\n")
+        );
+    }
+
+    #[test]
+    fn declared_workload_rejects_a_mismatched_guest_identity() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+case "$1" in
+  clone) exit 0 ;;
+  run) sleep 5 ;;
+  list) printf '%s\n' remuda-ses_fake_tart ;;
+  exec)
+    if [ "$3" = "/usr/bin/true" ] || [ "$4" = "/usr/bin/true" ]; then exit 0; fi
+    printf '%s\n' 'REMUDA_READY v1 ses_other att-fake-tart'
+    sleep 5
+    ;;
+  stop|delete) exit 0 ;;
+esac
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+        let mut workload_spec = spec();
+        workload_spec.workload = Some(
+            WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into()])
+                .expect("valid declared workload"),
+        );
+        provider
+            .create(&session_id(), &workload_spec)
+            .expect("create physical workload fixture");
+
+        let error = provider
+            .attach(
+                &session_id(),
+                &AttemptId::parse("att-fake-tart").expect("valid attempt"),
+            )
+            .expect_err("mismatched readiness identity must fail closed");
+        assert!(
+            matches!(error, ProviderError::Unavailable(evidence) if evidence.contains("did not match"))
+        );
+        provider
+            .destroy(&session_id())
+            .expect("cleanup mismatched workload fixture");
     }
 }

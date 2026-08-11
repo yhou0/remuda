@@ -2,15 +2,16 @@
 
 > **Fresh horses for your agents.**
 
-Remuda is a reliable host-local session runtime for AI agents and automation. It turns
-one caller-selected Mac host into clean, capability-matched environments that are leased
-per task and reclaimed when work is done. Callers may compose multiple hosts into a fleet;
-Remuda does not yet provide host selection or a central scheduler.
+Remuda is a reliable host-local session runtime and toolkit for AI agents and automation.
+It turns one caller-selected Mac host into clean, capability-matched environments that are
+leased per task and reclaimed when work is done. The runtime is exposed through a durable
+daemon, a thin CLI, and a versioned local protocol; callers may compose multiple hosts into
+a fleet, while Remuda itself does not yet provide host selection or a central scheduler.
 
 This repository is at the **v0.1 pre-release stage**. It now runs a host-local Unix
 socket daemon with a durable session store, a low-level CLI, and a conservative Tart
-provider. Treat it as a runtime kernel prototype, not an agent sandbox service: the Mock
-provider simulates lifecycle behavior, while a declared physical Tart workload and
+provider. Treat it as a narrow runtime toolkit, not a general agent sandbox service: the
+Mock provider simulates lifecycle behavior, while a declared physical Tart workload and
 guest-side result have not passed their release gate yet.
 
 ## Why Remuda?
@@ -89,6 +90,30 @@ This proves protocol and lifecycle behavior only. The workspace file is a pre-se
 fixture; a real guest workload writing back through a physical Tart mount remains a separate
 release gate.
 
+## How others use Remuda
+
+Remuda is installed on the Mac that owns the workload; it is not currently a hosted URL or a
+shared worker service. Rust users can build both binaries with:
+
+```sh
+cargo install --path crates/remuda --locked
+cargo install --path crates/remudad --locked
+```
+
+Tagged preview builds are published as architecture-specific macOS archives with SHA-256 checksums
+through the [GitHub Releases workflow](.github/workflows/release.yml). The archive contains the
+thin `remuda` client and the `remudad` host-local daemon, but it does not yet install Tart, a VM
+image, a launchd service, or an Apple-signed/notarized installer. A second operator needs their own
+Mac, Tart, approved image digest, disk headroom, and caller policy; SSH forwarding and a central
+scheduler remain deferred. See [installation](docs/installation.md) for the exact paths and the
+honest boundary between the Mock demo and the physical provider.
+
+The intended integration boundary for a non-Rust caller is the versioned Unix-socket protocol.
+Attacca/Symphony, for example, keeps its Elixir control plane and uses a thin adapter to map its
+attempt, retry, attach, and cleanup semantics onto Remuda. It does not embed the daemon or depend
+on private Rust modules. A separate stable Rust SDK is deliberately deferred until a real Rust
+consumer proves that the CLI and protocol client are insufficient.
+
 ## Current scope
 
 The initial workspace implements and tests the foundation below:
@@ -98,7 +123,7 @@ The initial workspace implements and tests the foundation below:
 | Admission | Exact capability matching, pinned-image validation, host-local capacity checks | Fleet-wide scheduler and control plane |
 | Lifecycle | Explicit state machine, atomic durable file store, restart reconciliation, idempotent stop/destroy | Startup lease, janitor execution |
 | Providers | Stateful `mock` provider and Tart clone/run/stop/delete adapter | Docker, EC2, Firecracker |
-| Clients | Remuda CLI with Hello-first v2 UDS operations: hello, doctor, inspect, start, raw framed attach, stop, and descriptor-safe workspace list/stat/read; the daemon and CLI keep workload bytes opaque | SSH UDS forwarding, arbitrary exec, full MCP tools |
+| Clients | Remuda CLI with Hello-first v2 UDS operations: hello, doctor, inspect, start, raw framed attach, stop, and descriptor-safe workspace list/stat/read; the daemon and CLI keep workload bytes opaque | Attacca/Symphony adapter, SSH UDS forwarding, arbitrary exec, full MCP tools |
 | Safety | Typed failures, pinned images, provider-authoritative guest cwd, session-bound workspace authority, owner-only state files, SHA-256 attach-token verifiers, and a bounded/redacted Mock bootstrap-delivery seam | Artifact streaming and physical bootstrap credential injection |
 
 The status table is a contract with contributors: scaffolding is never presented as a
@@ -107,7 +132,7 @@ working VM fleet.
 ## Architecture
 
 ```text
-agent / CI / CLI client
+agent / CI / CLI / Attacca adapter
              │
              ▼
    remuda (thin client, no scheduling state)
@@ -136,7 +161,14 @@ opt-in component—not a hidden dependency in the first release.
    optional checkpoint APIs exist in the contract now, so preemptible providers do not
    force a breaking protocol later.
 
-Read the fuller rationale in [docs/architecture.md](docs/architecture.md).
+Read the fuller rationale in [docs/architecture.md](docs/architecture.md) and the packaging and
+integration decision in [ADR 0002](docs/adr/0002-one-repo-runtime-toolkit-and-attacca-boundary.md).
+The current external-consumer work is documented in the
+[Symphony runnerd gap analysis](docs/symphony-runnerd-gap-analysis.md), the staged
+[Attacca integration plan](docs/attacca-integration-plan.md), and the
+[open-source adoption plan](docs/open-source-adoption-plan.md). The organized
+[v0.2 implementation plan set](docs/plans/remuda-v0.2/README.md) contains the step-by-step work
+breakdown, component plans, complete test catalog, and requirements traceability for implementation.
 
 ## Run a local fleet
 
@@ -242,18 +274,23 @@ docs/           architecture decisions and contributor-facing design notes
 The next gates prioritize a useful single-host experience over surface-area growth:
 
 1. A truthful ten-minute Mock demo with discoverable CLI help and deterministic cleanup.
-2. One physical Tart workload with exact readiness, reconnecting attach, authoritative
-   workspace readback, bootstrap secrecy, and capacity-one reuse.
+2. Repair the physical workload contract with a private launch descriptor, durable workload state,
+   and a guest-resident reconnectable relay; then prove exact readiness, workspace writeback,
+   bootstrap secrecy, daemon restart, and capacity-one reuse.
 3. Installable macOS preview artifacts, service lifecycle, configuration, diagnostics,
    upgrade, rollback, and uninstall.
-4. A real external consumer canary followed by the remaining v0.2 security and
-   fault-injection release gates.
+4. A language-neutral compatibility corpus followed by a disabled-by-default Attacca adapter and a
+   bounded physical consumer canary; then close the remaining v0.2 security and fault-injection
+   release gates.
 
-A second provider, central scheduler, general MCP server, and broad SDK family remain
-deferred until that path is independently repeatable. See
+A second provider, central scheduler, general MCP server, broad SDK family, and repository
+split remain deferred until that path is independently repeatable and a real second consumer
+justifies them. See
 [the product scope and implementation roadmap](docs/product-scope-and-roadmap.md) for the
 evidence gates and current checkpoint, and [current limitations](docs/limitations.md) for
-the exact supported surface; a roadmap is not a compatibility promise.
+the exact supported surface. The [adoption plan](docs/open-source-adoption-plan.md) describes the
+path from a credible physical core to an installable, integrator-friendly project; a roadmap is not
+a compatibility promise.
 
 ## Contributing and security
 

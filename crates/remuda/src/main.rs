@@ -2,7 +2,7 @@
 
 mod client;
 
-use remuda_core::{AttachToken, AttemptId, SessionId, WorkspacePath, WorkspaceRoot};
+use remuda_core::{AttachToken, AttemptId, SessionId, WorkloadSpec, WorkspacePath, WorkspaceRoot};
 use remuda_wire::{LeaseRequest, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -175,6 +175,7 @@ fn start_body(arguments: &mut Vec<String>) -> Result<(String, Value), String> {
             return Err(format!("duplicate capability key {key}"));
         }
     }
+    let workload_arguments = take_options(arguments, "--workload-arg")?;
     if arguments.len() != 1 {
         return Err(usage());
     }
@@ -193,6 +194,12 @@ fn start_body(arguments: &mut Vec<String>) -> Result<(String, Value), String> {
                 "workspace".into(),
                 json!({"mode": "host_mounted", "host_root": workspace_root.as_str()}),
             );
+    }
+    if !workload_arguments.is_empty() {
+        let workload = WorkloadSpec::new(workload_arguments).map_err(|error| error.to_string())?;
+        body.as_object_mut()
+            .expect("start request body is an object")
+            .insert("workload".into(), json!({"argv": workload.argv()}));
     }
     Ok((request_id, body))
 }
@@ -296,7 +303,7 @@ fn help_text(command: Option<&str>) -> &'static str {
             "Inspect durable sessions and provider evidence.\n\nUsage: remuda [--socket PATH] ps"
         }
         Some("start") => {
-            "Admit one immutable workload session.\n\nUsage: remuda [--socket PATH] start --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX [--workspace-root ABSOLUTE_PATH] [--capability KEY=VALUE]...\n\nThe image must be digest-pinned. Capabilities are exact matches; there is no silent fallback."
+            "Admit one immutable workload session.\n\nUsage: remuda [--socket PATH] start --attempt-id ID --idempotency-key KEY --image REFERENCE@sha256:LOWERCASE_64_HEX [--workspace-root ABSOLUTE_PATH] [--capability KEY=VALUE]... [--workload-arg ARG]...\n\nThe image must be digest-pinned. Capabilities are exact matches; there is no silent fallback. Workload arguments are passed without a shell; a physical Tart workload must emit the guest readiness line documented in docs/guest-image-contract-v0.1.md."
         }
         Some("attach") => {
             "Authenticate and bridge opaque workload bytes.\n\nUsage: remuda [--socket PATH] attach SESSION_ID --attempt-id ID --attach-token-file PATH\n\nThe token file is caller-owned and should have owner-only permissions. Remuda does not interpret workload protocol bytes."
@@ -446,6 +453,30 @@ mod tests {
 
         assert_eq!(body["workspace"]["mode"], "host_mounted");
         assert_eq!(body["workspace"]["host_root"], "/private/workspace");
+    }
+
+    #[test]
+    fn start_body_preserves_workload_argument_boundaries() {
+        let mut arguments = vec![
+            "start".into(),
+            "--attempt-id".into(),
+            "att-cli-workload".into(),
+            "--idempotency-key".into(),
+            "idem-cli-workload".into(),
+            "--image".into(),
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            "--workload-arg".into(),
+            "/usr/local/bin/remuda-fixture".into(),
+            "--workload-arg".into(),
+            "--label=hello world".into(),
+        ];
+
+        let (_, body) = start_body(&mut arguments).expect("valid workload start body");
+
+        assert_eq!(
+            body["workload"]["argv"],
+            serde_json::json!(["/usr/local/bin/remuda-fixture", "--label=hello world"])
+        );
     }
 
     #[test]

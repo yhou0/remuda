@@ -1,5 +1,24 @@
 # Remuda architecture
 
+## Product shape and public boundaries
+
+Remuda is one repository containing a reusable Rust implementation, a host-local daemon,
+a reference CLI, and a versioned local protocol. These are layers of one runtime toolkit,
+not separate products with independent release promises.
+
+The daemon is the production ownership boundary: it owns durable sessions, admission,
+provider reconciliation, attach credentials, and cleanup. The Rust modules remain useful
+for composition and testing, but embedding them does not replace the daemon's recovery
+guarantees. The CLI is both the easiest discovery path and the reference client for the
+protocol. Cross-language consumers use the protocol through their own thin adapters.
+
+Attacca/Symphony is the first intended such consumer. Its Elixir control plane remains authoritative
+for tracker state, scheduling, retries, and task outcomes. The adapter must not link private
+Rust modules or create a second session owner.
+
+The repository is intentionally not split at this stage. A split or a published SDK needs
+independent consumers, release cadence, maintainers, and compatibility tests first.
+
 ## v0.1 boundary
 
 Remuda begins as a host-local daemon rather than a central scheduler. A caller selects
@@ -41,6 +60,12 @@ they must not reconstruct a second guest path.
 The core crate keeps dependencies deliberately narrow: SHA-256 is used only for durable
 attachment-token verifiers. Concrete transport, SQLite, and Tart integrations remain at focused
 boundaries, keeping the contract quick to audit and suitable for mock-backed regression tests.
+
+## Distribution
+
+GitHub Releases are the initial distribution channel for the `remuda` and `remudad` binaries.
+Source builds remain supported. crates.io publication is a later compatibility decision for
+specific crates, not the installation mechanism for the host runtime.
 
 ## Security posture
 

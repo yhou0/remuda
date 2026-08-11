@@ -19,6 +19,7 @@ fn request(xcode: &str) -> SessionSpec {
             .with_durability(Durability::Durable),
         workspace_root: None,
         relocatable: false,
+        workload: None,
         bootstrap: None,
     }
 }

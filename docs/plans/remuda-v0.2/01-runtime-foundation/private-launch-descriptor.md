@@ -1,0 +1,124 @@
+# Private launch descriptor plan
+
+Status: planned; DEC-101 recommended
+
+## User guarantee
+
+A physical guest launcher learns the exact session and attempt identity before it reports readiness,
+starts the declared workload without a shell, and receives private bootstrap material without placing
+it in public argv, ordinary environment, logs, durable state, the workspace, or the reusable image.
+
+Must never happen:
+
+- a workload guesses or hard-codes identity;
+- descriptor bytes are interpreted as application input;
+- unknown fields, oversized frames, expired bootstrap, or wrong identity start a workload;
+- a descriptor is replayed for another session or retained after terminal cleanup.
+
+## Recommended transport
+
+The Tart provider invokes a fixed trusted image entrypoint:
+
+```text
+/usr/local/libexec/remuda-relay bootstrap
+```
+
+It sends one provider-private frame on stdin:
+
+```text
+4-byte big-endian length | canonical JSON descriptor
+```
+
+The relay consumes exactly that frame before any opaque workload stream exists. It creates an
+owner-only per-session directory, validates identity and expiry, starts the descriptor's workload
+argv directly, and returns one bounded acknowledgement. Later attachments use the relay's stable
+session endpoint rather than starting the workload again.
+
+This choice keeps the declared workload argv and secrets out of the host process list and avoids an
+ordinary environment map. The fixed relay binary and literal `bootstrap` verb are provider-private
+implementation details, not public workload argv.
+
+## Proposed descriptor v1
+
+```json
+{
+  "descriptor_version": 1,
+  "session_id": "ses_...",
+  "attempt_id": "att-...",
+  "image_digest": "sha256:...",
+  "created_at_epoch_ms": 0,
+  "expires_at_epoch_ms": 0,
+  "guest_workspace": "/Users/admin/remuda",
+  "workload": {
+    "argv": ["/usr/local/bin/remuda-fixture", "--serve"]
+  },
+  "bootstrap": {
+    "target": "/private/remuda/session/bootstrap",
+    "bytes_base64": "..."
+  },
+  "relay": {
+    "protocol_version": 1,
+    "maximum_frame_bytes": 65536
+  }
+}
+```
+
+Schema decisions:
+
+- JSON objects are closed and nesting remains bounded;
+- descriptor bytes are capped independently from the public control frame;
+- workload bounds reuse `WorkloadSpec` exactly;
+- `session_id`, `attempt_id`, image digest, workspace, and relay version are non-secret but integrity-
+  sensitive;
+- bootstrap bytes remain optional, bounded, expiring, non-debuggable, and non-persistent on the host;
+- no arbitrary environment, shell string, host path, service list, or callback URL is accepted in v1;
+- future optional fields require a descriptor minor-version compatibility rule.
+
+## Lifecycle
+
+1. Daemon validates and durably accepts the public session request.
+2. Tart provider creates/boots the VM and verifies guest-agent readiness.
+3. Provider opens the fixed relay bootstrap entrypoint.
+4. Provider writes the descriptor frame and half-closes the descriptor input direction.
+5. Relay validates descriptor, creates mode-0700 session directory and mode-0600 private files.
+6. Relay starts the declared argv directly and verifies the child/relay identity handshake.
+7. Relay returns `REMUDA_RELAY_READY v1 <session> <attempt>` and begins listening on its stable
+   per-session endpoint.
+8. Provider records relay-ready evidence before `AttachSession` can expose workload bytes.
+9. Stop closes the child, removes private files/socket/directory, and returns terminal evidence.
+
+## Error model
+
+| Failure | Class | Retry rule | Cleanup |
+|---|---|---|---|
+| malformed/unknown/oversized descriptor | author-actionable or protocol-incompatible | no identical blind retry | no child; remove partial directory |
+| expired bootstrap | author-actionable | caller must mint a new attempt/bootstrap | no child |
+| guest relay absent or incompatible | capability-unsatisfiable | replace image | VM compensated |
+| relay acknowledgement timeout | transient infrastructure | same attempt may reconcile before retry | terminate bootstrap transport; inspect relay |
+| wrong acknowledgement identity | transient/security boundary | do not expose bytes | stop relay/VM and record evidence |
+| private file permission failure | transient infrastructure | retry only after cleanup evidence | remove partial file/directory |
+| child exits before ready | terminal workload or image error | new attempt after diagnosis | retain bounded exit evidence; cleanup |
+
+## Implementation slices
+
+1. ADR and canonical descriptor fixtures.
+2. Core validation types with redacted Debug implementations.
+3. Provider-private encoder/decoder and bounded frame reader.
+4. Fake relay process proving exact prelude consumption and byte separation.
+5. Tart provider composition and compensation.
+6. Physical image implementation and seeded-secret scan.
+
+## Required tests
+
+The load-bearing cases are LD-001 through LD-016 in the
+[test catalog](../06-quality/test-case-catalog.md). At minimum they cover canonical round-trip,
+unknown fields, every bound, truncation, expiry, wrong identity, descriptor/application byte
+separation, argv preservation, Debug/log redaction, permissions, replay, and cleanup.
+
+## Acceptance gate
+
+- fake and physical guests obtain identity only from the private descriptor;
+- process argv/environment scans contain no descriptor/bootstrap bytes;
+- the first application byte is unchanged after descriptor and acknowledgement consumption;
+- all partial failures leave no workload process or private file;
+- the guest contract, threat model, protocol plan, and physical receipt agree on the same v1 schema.

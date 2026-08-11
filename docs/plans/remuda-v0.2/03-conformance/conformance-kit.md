@@ -1,0 +1,106 @@
+# Public protocol conformance kit plan
+
+Status: planned
+
+## Goal
+
+Let a non-Rust consumer prove that it implements the supported Remuda protocol and lifecycle
+decisions without depending on private crates or duplicating daemon ownership.
+
+## Deliverables
+
+```text
+conformance/
+  manifest.json
+  wire/
+    requests/
+    responses/
+    malformed/
+  scenarios/
+    start-replay.yaml
+    response-loss.yaml
+    attach-reconnect.yaml
+    capacity-busy.yaml
+    stop-response-loss.yaml
+    daemon-restart.yaml
+  expected/
+    decisions.json
+  README.md
+```
+
+The process-level driver may live under a small test-tool crate or script, but it must launch the
+published daemon binary and communicate only over its UDS. Its fixture format remains language-
+neutral.
+
+## Supported scenario corpus
+
+| Scenario | Client requirement | Daemon invariant |
+|---|---|---|
+| Hello negotiation | reject unsupported major/capabilities before work | zero side effect |
+| identical StartSession replay | resend same immutable request | one session/resource |
+| conflicting replay | surface author-actionable conflict | no changed resource |
+| lost StartSession response | replay, then exact lookup | original attempt found or explicit absence |
+| capacity busy | wait/requeue decision | no extra provider work |
+| attach wrong token/identity | surface typed auth/identity failure | zero workload bytes |
+| detach/reconnect | reconnect same session/attempt | same workload process |
+| healthy silence | retain transport until caller policy | no invented task timeout |
+| lost StopSession response | repeat stop/exact inspect | one terminal cleanup plan |
+| daemon restart | exact lookup/reconnect or stop | no duplicate workload |
+| provider loss | terminal infrastructure result | no transparent replacement |
+
+## Fixture requirements
+
+- canonical UTF-8 JSON and exact four-byte frame bytes where applicable;
+- closed-schema positive and negative cases;
+- boundary values and one-over-limit values;
+- response request-ID mismatch and truncated/extra-frame cases;
+- attach binary fixtures including NUL and invalid UTF-8 bytes;
+- typed errors compared structurally, never by unstructured evidence prose;
+- secrets represented by generated markers and excluded from golden outputs;
+- manifest records protocol/capability version and fixture checksum.
+
+## Driver modes
+
+1. `decode-only`: validate a consumer's parser against canonical fixtures.
+2. `mock-daemon`: run scenarios against real `remudad --provider mock`.
+3. `fake-tart`: run provider-boundary scenarios with a fake executable/relay.
+4. `external-client`: invoke a configured client adapter and compare decisions.
+5. `physical`: select only scenarios with explicit L3 authorization and prerequisites.
+
+The default mode never requires Tart or Apple hardware.
+
+## Consumer decision contract
+
+The kit tests decisions, not only wire parsing:
+
+| Remuda class/state | Required consumer behavior |
+|---|---|
+| author-actionable | do not retry unchanged request; surface correction |
+| capability-unsatisfiable | do not fall back; park/re-route only through caller policy |
+| capacity-busy | wait/requeue without provider side effects |
+| transient before side effects | bounded identical retry is allowed |
+| uncertain after side effects | reconcile exact attempt before any new start |
+| terminal workload failure | record outcome; new work requires new immutable attempt |
+| Stopping | retry same cleanup; capacity remains occupied |
+| terminal | delivery/outer workspace cleanup may proceed |
+
+## Independent implementation gate
+
+At least one client that does not use `remuda-wire` must:
+
+- pass decode-only fixtures;
+- negotiate Hello and verify build/capabilities;
+- pass start replay, response loss, attach/reconnect, capacity, stop loss, and restart scenarios;
+- demonstrate safe credential handling;
+- produce an implementation receipt containing client revision and corpus checksum.
+
+The first implementation is expected to be the Attacca Elixir client.
+
+## Acceptance gate
+
+- fixture checksums are stable and versioned;
+- reference Rust client and independent client pass the supported matrix;
+- deliberate decoder/decision mutations fail for the intended reason;
+- no fixture depends on repository-private state, log prose, or a deterministic daemon-generated
+  session ID;
+- compatibility policy explains how corpus additions relate to protocol minor/major changes.

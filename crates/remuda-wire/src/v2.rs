@@ -1,6 +1,6 @@
 use remuda_core::{
     AbsoluteGuestPath, AttachToken, AttemptId, BootstrapSecret, CapabilitySet, DoctorCheck,
-    SessionId, SessionRecord, SessionSpec, WorkspacePath, WorkspaceRoot,
+    SessionId, SessionRecord, SessionSpec, WorkloadSpec, WorkspacePath, WorkspaceRoot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -377,6 +377,10 @@ fn parse_start_session_request(request_id: String, body: Value) -> Result<V2Requ
             .map_err(|_| V2WireError::MalformedRequest)
         })
         .transpose()?;
+    let workload = body
+        .workload
+        .map(|workload| WorkloadSpec::new(workload.argv).map_err(|_| V2WireError::MalformedRequest))
+        .transpose()?;
     let spec = SessionSpec {
         attempt_id,
         idempotency_key: body.idempotency_key,
@@ -384,6 +388,7 @@ fn parse_start_session_request(request_id: String, body: Value) -> Result<V2Requ
         required_capabilities,
         workspace_root,
         relocatable: false,
+        workload,
         bootstrap,
     };
     spec.validate().map_err(|_| V2WireError::MalformedRequest)?;
@@ -960,6 +965,7 @@ struct StartSessionBody {
     image: ImageBody,
     required_capabilities: std::collections::BTreeMap<String, String>,
     workspace: Option<WorkspaceBody>,
+    workload: Option<WorkloadBody>,
     bootstrap: Option<BootstrapBody>,
 }
 
@@ -985,6 +991,12 @@ struct BootstrapBody {
     expires_at_epoch_ms: u64,
     guest_path: String,
     bytes: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkloadBody {
+    argv: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1354,6 +1366,25 @@ mod tests {
         let unknown_mode = request.replace("host_mounted", "provider_default");
         assert_eq!(
             parse_v2_request(unknown_mode.as_bytes()),
+            Err(V2WireError::MalformedRequest)
+        );
+    }
+
+    #[test]
+    fn start_session_validates_and_preserves_declared_workload_arguments() {
+        let request = r#"{"protocol":{"major":2,"minor":0},"request_id":"req-workload","operation":"StartSession","body":{"attempt_id":"att-workload","idempotency_key":"idem-workload","image":{"reference":"ghcr.io/acme/macos","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"required_capabilities":{},"workload":{"argv":["/usr/local/bin/remuda-fixture","--label=hello world"]}}}"#;
+        let Ok(V2Request::StartSession(start)) = parse_v2_request(request.as_bytes()) else {
+            panic!("valid workload request must parse");
+        };
+        let workload = start.spec.workload.expect("declared workload");
+        assert_eq!(
+            workload.argv(),
+            ["/usr/local/bin/remuda-fixture", "--label=hello world"]
+        );
+
+        let invalid = request.replace("--label=hello world", r"bad\narg");
+        assert_eq!(
+            parse_v2_request(invalid.as_bytes()),
             Err(V2WireError::MalformedRequest)
         );
     }
