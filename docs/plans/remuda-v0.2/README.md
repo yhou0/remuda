@@ -9,7 +9,8 @@ LD-03 (private canonical codec/framing), and LD-04 (diagnostic redaction) are im
 LD-05 fake relay boundary has L2 evidence, while Tart composition and L3 proof remain open.
 GR-01's pure one-workload relay state model is also implemented at L0; it is the required basis
 for replacing the legacy per-attach workload launch. GR-02's local Unix-socket fixture now has L2
-single-child and duplicate-bootstrap evidence; production attach/reconnect remains open.
+single-child and duplicate-bootstrap evidence; GR-03 adds L2 sequential attach/reconnect ownership
+evidence, while byte bridging and production integration remain open.
 
 ## Purpose
 

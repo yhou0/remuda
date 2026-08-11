@@ -5,7 +5,7 @@
 
 #![allow(dead_code)] // GR-02 fixture is composed by Tart only after GR-03/GR-04 are ready.
 
-use remuda_core::{GuestRelayPhase, LaunchDescriptor, SessionId};
+use remuda_core::{AttemptId, GuestRelayPhase, LaunchDescriptor, SessionId};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -29,6 +29,10 @@ pub(crate) enum LocalRelayBootstrapResult {
 pub(crate) enum LocalRelayError {
     /// A different immutable descriptor attempted to reuse a session identity.
     Conflict,
+    /// No relay owns the requested session identity.
+    NotFound,
+    /// Another caller already owns the fixture's one sequential attachment.
+    AttachBusy,
     /// A private root or per-session path already existed or was unsafe.
     UnsafePrivatePath,
     /// The socket or declared workload child could not be created.
@@ -39,6 +43,8 @@ impl fmt::Display for LocalRelayError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Conflict => "guest relay bootstrap conflicts with the existing session identity",
+            Self::NotFound => "guest relay session identity does not exist",
+            Self::AttachBusy => "guest relay already has an attached caller",
             Self::UnsafePrivatePath => "guest relay private path is unsafe",
             Self::Infrastructure => "guest relay fixture infrastructure failed",
         })
@@ -151,6 +157,51 @@ impl LocalRelayFixture {
             }
             Ok(None) | Err(_) => Some(entry.phase),
         }
+    }
+
+    /// Begins the fixture's one sequential attachment without creating another workload child.
+    pub(crate) fn attach(
+        &mut self,
+        session_id: &SessionId,
+        attempt_id: &AttemptId,
+    ) -> Result<u32, LocalRelayError> {
+        let entry = self
+            .entries
+            .get_mut(session_id)
+            .ok_or(LocalRelayError::NotFound)?;
+        if entry.descriptor.attempt_id() != attempt_id {
+            return Err(LocalRelayError::Conflict);
+        }
+        if entry.phase == GuestRelayPhase::Attached {
+            return Err(LocalRelayError::AttachBusy);
+        }
+        if entry.phase != GuestRelayPhase::Ready {
+            return Err(LocalRelayError::Infrastructure);
+        }
+        if entry
+            .child
+            .try_wait()
+            .map_err(|_| LocalRelayError::Infrastructure)?
+            .is_some()
+        {
+            entry.phase = GuestRelayPhase::Failed;
+            return Err(LocalRelayError::Infrastructure);
+        }
+        entry.phase = GuestRelayPhase::Attached;
+        Ok(entry.child.id())
+    }
+
+    /// Records a caller disconnect while retaining the same child for a later attachment.
+    pub(crate) fn detach(&mut self, session_id: &SessionId) -> Result<(), LocalRelayError> {
+        let entry = self
+            .entries
+            .get_mut(session_id)
+            .ok_or(LocalRelayError::NotFound)?;
+        if entry.phase != GuestRelayPhase::Attached {
+            return Err(LocalRelayError::Infrastructure);
+        }
+        entry.phase = GuestRelayPhase::Ready;
+        Ok(())
     }
 
     /// Removes the known child and all private fixture state for one identity.
@@ -297,5 +348,48 @@ mod tests {
             LocalRelayFixture::new(root),
             Err(LocalRelayError::UnsafePrivatePath)
         ));
+    }
+
+    #[test]
+    fn sequential_attach_detach_reuses_the_original_child_and_rejects_wrong_or_busy_callers() {
+        let mut fixture = LocalRelayFixture::new(fixture_root()).expect("private fixture root");
+        let descriptor = descriptor("att-local-relay", vec!["/bin/sleep".into(), "60".into()]);
+        let LocalRelayBootstrapResult::Started { child_pid } =
+            fixture.bootstrap(descriptor.clone()).expect("start child")
+        else {
+            panic!("first bootstrap starts child");
+        };
+        let wrong_attempt = AttemptId::parse("att-local-wrong").expect("valid attempt");
+        assert_eq!(
+            fixture.attach(descriptor.session_id(), &wrong_attempt),
+            Err(LocalRelayError::Conflict)
+        );
+        assert_eq!(
+            fixture
+                .attach(descriptor.session_id(), descriptor.attempt_id())
+                .expect("exact attach"),
+            child_pid
+        );
+        assert_eq!(
+            fixture.inspect(descriptor.session_id()),
+            Some(GuestRelayPhase::Attached)
+        );
+        assert_eq!(
+            fixture.attach(descriptor.session_id(), descriptor.attempt_id()),
+            Err(LocalRelayError::AttachBusy)
+        );
+        fixture
+            .detach(descriptor.session_id())
+            .expect("detach returns ready");
+        assert_eq!(
+            fixture.inspect(descriptor.session_id()),
+            Some(GuestRelayPhase::Ready)
+        );
+        assert_eq!(
+            fixture
+                .attach(descriptor.session_id(), descriptor.attempt_id())
+                .expect("reconnect existing child"),
+            child_pid
+        );
     }
 }
