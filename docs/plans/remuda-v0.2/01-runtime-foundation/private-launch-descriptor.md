@@ -1,6 +1,6 @@
 # Private launch descriptor plan
 
-Status: active — LD-01 and LD-02 implemented at L0; LD-03 through LD-05 remain planned
+Status: active — LD-01 through LD-03 implemented at L0; LD-04 and LD-05 remain planned
 
 ## User guarantee
 
@@ -53,6 +53,8 @@ implementation details, not public workload argv.
     "argv": ["/usr/local/bin/remuda-fixture", "--serve"]
   },
   "bootstrap": {
+    "id": "bootstrap-reference-only",
+    "expires_at_epoch_ms": 0,
     "target": "/private/remuda/session/bootstrap",
     "bytes_base64": "..."
   },
@@ -66,6 +68,8 @@ implementation details, not public workload argv.
 Schema decisions:
 
 - JSON objects are closed and nesting remains bounded;
+- descriptor JSON is canonical (no whitespace, alternative key order, or trailing bytes) and has
+  at most 16 object/array levels;
 - descriptor bytes are capped independently from the public control frame;
 - workload bounds reuse `WorkloadSpec` exactly;
 - `session_id`, `attempt_id`, image digest, workspace, and relay version are non-secret but integrity-
@@ -106,7 +110,9 @@ Schema decisions:
 2. Core validation types with redacted Debug implementations. **Implemented at L0:**
    `LaunchDescriptor`/`RelayDescriptor` reject unsupported version, image, timestamp, and relay
    bounds; private diagnostics redact descriptor, bootstrap, and workload contents.
-3. Provider-private encoder/decoder and bounded frame reader.
+3. Provider-private encoder/decoder and bounded frame reader. **Implemented at L0:** the daemon
+   owns closed canonical JSON conversion, strict base64 bootstrap conversion, 4-byte big-endian
+   framing, a 65,536-byte payload cap, and a reader that consumes exactly one prelude.
 4. Fake relay process proving exact prelude consumption and byte separation.
 5. Tart provider composition and compensation.
 6. Physical image implementation and seeded-secret scan.
@@ -122,8 +128,13 @@ separation, argv preservation, Debug/log redaction, permissions, replay, and cle
 
 - L0: `cargo test -p remuda-core` covers descriptor construction/bounds/expiry and diagnostic
   redaction; see the [current L0 receipt](../../../evaluation-receipts/2026-08-11-r1-launch-descriptor-l0.md).
+- L0: `cargo test -p remudad launch_descriptor` covers canonical descriptor round-trip, unknown
+  fields, nesting, malformed/truncated/oversized frames, split reads, bootstrap base64, and
+  preservation of the first application byte after the prelude; see the
+  [codec receipt](../../../evaluation-receipts/2026-08-11-r1-launch-descriptor-codec-l0.md).
 - Not yet claimed: canonical encoding, framed delivery, byte separation, replay, cleanup, or any
-  fake/physical guest proof. Those remain LD-03 through LD-05 and L2/L3 evidence.
+  fake/physical guest proof. The codec itself is implemented, but delivery and all L2/L3 evidence
+  remain LD-04/LD-05 work.
 
 ## Acceptance gate
 

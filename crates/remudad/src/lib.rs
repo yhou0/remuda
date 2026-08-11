@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod daemon;
+mod launch_descriptor;
 mod mock;
 mod server;
 mod store;
