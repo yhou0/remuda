@@ -975,18 +975,8 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
                 ));
             }
         }
-        "v2_control_response" => {
-            parse_v2_response(&bytes)
-                .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
-            validate_matching_frame(root, fixture, &bytes)?;
-        }
-        "v2_hello_response" => {
-            let response = parse_v2_response(&bytes)
-                .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
-            remuda_wire::parse_v2_hello_response(&response)
-                .map_err(|_| format!("fixture {} Hello identity parse failed", fixture.id))?;
-            validate_matching_frame(root, fixture, &bytes)?;
-        }
+        "v2_control_response" => validate_response_fixture(root, fixture, &bytes)?,
+        "v2_hello_response" => validate_hello_response_fixture(root, fixture, &bytes)?,
         "v2_control_operation_error" => {
             let response = parse_v2_response(&bytes)
                 .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
@@ -1049,6 +1039,24 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
+}
+
+fn validate_response_fixture(root: &Path, fixture: &Fixture, bytes: &[u8]) -> Result<(), String> {
+    parse_v2_response(bytes)
+        .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
+    validate_matching_frame(root, fixture, bytes)
+}
+
+fn validate_hello_response_fixture(
+    root: &Path,
+    fixture: &Fixture,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let response = parse_v2_response(bytes)
+        .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
+    remuda_wire::parse_v2_hello_response(&response)
+        .map_err(|_| format!("fixture {} Hello identity parse failed", fixture.id))?;
+    validate_matching_frame(root, fixture, bytes)
 }
 
 fn validate_malformed_response_fixture(fixture: &Fixture, bytes: &[u8]) -> Result<(), String> {
