@@ -192,6 +192,7 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             workspace_root: spec.workspace_root.clone(),
             attach_token_hash: attach_token.verifier(),
             bootstrap: spec.bootstrap.as_ref().map(BootstrapSecret::metadata),
+            durable_launch: None,
             causation_id: causation_id.clone(),
         };
         if let Err(error) = self.store.insert(record.clone()) {

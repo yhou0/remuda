@@ -697,6 +697,7 @@ mod tests {
                     workspace_root: None,
                     attach_token_hash: AttachToken::from_random_bytes([9; 32]).verifier(),
                     bootstrap: None,
+                    durable_launch: None,
                     causation_id: "response-limit-test".into(),
                 })
                 .expect("seed durable record");

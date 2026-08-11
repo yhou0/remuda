@@ -1256,6 +1256,7 @@ mod tests {
             workspace_root: None,
             attach_token_hash: token.verifier(),
             bootstrap: None,
+            durable_launch: None,
             causation_id: "test".into(),
         };
 

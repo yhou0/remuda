@@ -497,6 +497,7 @@ fn stopping_a_failed_terminal_record_is_idempotent_without_provider_cleanup() {
             workspace_root: None,
             attach_token_hash: AttachToken::from_random_bytes([10; 32]).verifier(),
             bootstrap: None,
+            durable_launch: None,
             causation_id: "failed-terminal".into(),
         })
         .expect("seed failed record");
@@ -703,6 +704,7 @@ fn reconciliation_compensates_a_provider_resource_left_in_provisioning() {
             workspace_root: None,
             attach_token_hash: AttachToken::from_random_bytes([11; 32]).verifier(),
             bootstrap: None,
+            durable_launch: None,
             causation_id: "interrupted-create".into(),
         })
         .expect("seed durable provisioning record");
@@ -746,6 +748,7 @@ fn restart_reconciliation_cleans_up_incomplete_attach_phases_instead_of_strandin
                 workspace_root: None,
                 attach_token_hash: AttachToken::from_random_bytes([12; 32]).verifier(),
                 bootstrap: None,
+                durable_launch: None,
                 causation_id: format!("restart-{phase:?}"),
             })
             .expect("seed interrupted attach record");
@@ -790,6 +793,7 @@ fn restart_reconciliation_retains_provider_backed_booting_and_running_records() 
                 workspace_root: None,
                 attach_token_hash: AttachToken::from_random_bytes([14; 32]).verifier(),
                 bootstrap: None,
+                durable_launch: None,
                 causation_id: format!("restart-retain-{phase:?}"),
             })
             .expect("seed recoverable record");
@@ -846,6 +850,7 @@ fn restart_reconciliation_records_destroyed_after_provider_absence_during_stoppi
             workspace_root: None,
             attach_token_hash: AttachToken::from_random_bytes([15; 32]).verifier(),
             bootstrap: Some(bootstrap),
+            durable_launch: None,
             causation_id: "restart-stopping".into(),
         })
         .expect("seed stopping record with absent provider resource");
@@ -889,6 +894,7 @@ fn stop_is_idempotent_for_an_evicted_capacity_released_record() {
             workspace_root: None,
             attach_token_hash: AttachToken::from_random_bytes([16; 32]).verifier(),
             bootstrap: None,
+            durable_launch: None,
             causation_id: "evicted-terminal".into(),
         })
         .expect("seed evicted record");
@@ -939,6 +945,7 @@ fn stop_compensates_every_capacity_consuming_nonterminal_phase() {
                 workspace_root: None,
                 attach_token_hash: AttachToken::from_random_bytes([13; 32]).verifier(),
                 bootstrap: None,
+                durable_launch: None,
                 causation_id: format!("stop-from-{phase:?}"),
             })
             .expect("seed durable phase");

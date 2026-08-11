@@ -234,6 +234,7 @@ fn decode_record(line: &str) -> Result<SessionRecord, StoreError> {
         workspace_root: decode_workspace_root(workspace_root)?,
         attach_token_hash: decode_attach_token_hash(attach_token_hash)?,
         bootstrap: decode_bootstrap_metadata(bootstrap)?,
+        durable_launch: None,
         causation_id: hex_decode(causation)?,
     })
 }
@@ -268,6 +269,7 @@ fn decode_v4_record(line: &str) -> Result<SessionRecord, StoreError> {
         workspace_root: decode_workspace_root(workspace_root)?,
         attach_token_hash: decode_attach_token_hash(attach_token_hash)?,
         bootstrap: None,
+        durable_launch: None,
         causation_id: hex_decode(causation)?,
     })
 }
@@ -301,6 +303,7 @@ fn decode_v3_record(line: &str) -> Result<SessionRecord, StoreError> {
         workspace_root: decode_workspace_root(workspace_root)?,
         attach_token_hash: AttachTokenHash::from_bytes([0; 32]),
         bootstrap: None,
+        durable_launch: None,
         causation_id: hex_decode(causation)?,
     })
 }
@@ -334,6 +337,7 @@ fn decode_v2_record(line: &str) -> Result<SessionRecord, StoreError> {
         workspace_root: None,
         attach_token_hash: AttachTokenHash::from_bytes([0; 32]),
         bootstrap: None,
+        durable_launch: None,
         causation_id: hex_decode(causation)?,
     })
 }
@@ -360,6 +364,7 @@ fn decode_legacy_record(line: &str) -> Result<SessionRecord, StoreError> {
         workspace_root: None,
         attach_token_hash: AttachTokenHash::from_bytes([0; 32]),
         bootstrap: None,
+        durable_launch: None,
         causation_id: hex_decode(causation)?,
     })
 }
@@ -488,6 +493,7 @@ mod tests {
             workspace_root: Some(WorkspaceRoot::parse("/private/workspace").expect("root")),
             attach_token_hash: attach_token.verifier(),
             bootstrap: None,
+            durable_launch: None,
             causation_id: "ticket-42".into(),
         };
         let encoded = encode_record(&record);
@@ -519,6 +525,7 @@ mod tests {
             workspace_root: None,
             attach_token_hash: remuda_core::AttachToken::from_random_bytes([5; 32]).verifier(),
             bootstrap: Some(bootstrap.metadata()),
+            durable_launch: None,
             causation_id: "bootstrap-store-test".into(),
         };
 
@@ -706,6 +713,7 @@ mod tests {
                 workspace_root: None,
                 attach_token_hash: remuda_core::AttachToken::from_random_bytes([8; 32]).verifier(),
                 bootstrap: None,
+                durable_launch: None,
                 causation_id: "test".into(),
             })
             .expect("persist current record");

@@ -1,6 +1,6 @@
 # Durable workload state plan
 
-Status: active — DS-01 durable launch domain types implemented at L0; v6 store encoding/migration remain planned
+Status: active — DS-01 types and DS-02 `SessionRecord` field implemented at L0; v6 store encoding/migration remain planned
 
 ## User guarantee
 
@@ -87,7 +87,9 @@ that phase. A provider or guest observation never overwrites immutable workload 
 1. v6 types and canonical encoding with fixture checksums. **In progress at L0:** `DurableLaunch`
    distinguishes explicit `legacy_cat` from exact `declared_v1` argv and bounds non-secret relay
    identity/version/workspace/status facts. Store encoding and fixture checksum remain open.
-2. structured immutable launch fields in `SessionRecord`.
+2. structured immutable launch fields in `SessionRecord`. **Implemented at L0:** every legacy
+   decoder and current request path sets `durable_launch: None`; `None` means legacy semantics,
+   never an implicit declared workload.
 3. v1-v5 migration and explicit transitional fixture.
 4. exact lookup indexes/API.
 5. crash injection at every save edge.
@@ -103,6 +105,8 @@ to `/bin/cat`.
 
 - L0: `cargo test -p remuda-core workload` validates durable launch bounds and preserves the
   explicit workload kind without fingerprint parsing.
+- L0: `SessionRecord` carries an optional durable launch field, while all v1-v5 decode paths
+  explicitly retain `None` pending the v6 encoder.
 - Not yet claimed: `SessionRecord` v6 fields, file encoding, fixture checksum, migration, restart,
   or provider reconstruction.
 

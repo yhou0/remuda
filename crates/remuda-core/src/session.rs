@@ -1,5 +1,6 @@
 use crate::{
-    BootstrapMetadata, BootstrapSecret, CapabilitySet, ValidationError, WorkloadSpec, WorkspaceRoot,
+    BootstrapMetadata, BootstrapSecret, CapabilitySet, DurableLaunch, ValidationError, WorkloadSpec,
+    WorkspaceRoot,
 };
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -416,6 +417,11 @@ pub struct SessionRecord {
     pub attach_token_hash: AttachTokenHash,
     /// Non-secret bootstrap metadata and delivery state; payload bytes are never durable.
     pub bootstrap: Option<BootstrapMetadata>,
+    /// Non-secret immutable workload and relay facts once `sessions.v6` persists them.
+    ///
+    /// `None` is reserved for v1-v5 legacy records and must never be interpreted as a declared
+    /// workload.
+    pub durable_launch: Option<DurableLaunch>,
     /// An opaque correlation key propagated in events and typed results.
     pub causation_id: String,
 }

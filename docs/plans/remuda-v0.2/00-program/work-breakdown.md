@@ -17,6 +17,7 @@ Status: active backlog — current increment R1; LD-01 and LD-02 have L0 impleme
 | GR-03 | implemented (L2 fixture) | Exact sequential attach/detach/reconnect and binary echo reuse one child PID; provider/Tart composition remains GR-04/LD-05 work. |
 | GR-05 | implemented (normal L2) | Idempotent fixture stop removes child, socket, and private directory after absence evidence; injected failure/retry remains open. |
 | DS-01 | in progress (L0) | Durable non-secret launch type separates legacy-cat from declared argv; connect it to `sessions.v6` encoding next. |
+| DS-02 | in progress (L0) | `SessionRecord` reserves a structured optional durable launch field; v6 file persistence remains next. |
 
 LD-01/LD-02 do not satisfy the R1 exit gate: no L2 delivery, replay, cleanup, or physical evidence
 exists yet.
