@@ -5,10 +5,12 @@
   rename and before parent-directory sync. The failed caller cannot be treated as proof that the
   old state remains authoritative: reopening reads the newly committed v6 record.
 - Commands/results:
-  - `cargo test -p remudad store::file --no-fail-fast` passed (21 focused tests).
+  - `cargo test -p remudad store::file --no-fail-fast` passed (22 focused tests).
   - `cargo clippy --workspace --all-targets -- -D warnings` passed.
 - Evidence: an Accepted record is written, its Provisioning replacement hits the injected
   post-rename error, and a fresh `FileSessionStore::open` reads the exact Provisioning record.
-- Not covered: pre-write/file-sync/parent-sync operating-system fault injection, daemon
+- Evidence: a separate pre-rename fault leaves the Accepted record authoritative, and reopening
+  removes the incomplete temporary rather than accepting the Provisioning replacement.
+- Not covered: pre-write or operating-system file/directory-sync fault injection, daemon
   compensation after uncertain persistence, multiple writers, relay restart reconciliation, or
   physical host crash evidence.

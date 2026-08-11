@@ -28,6 +28,8 @@ pub struct FileSessionStore {
     write_lock: Mutex<()>,
     #[cfg(test)]
     fail_after_rename: AtomicBool,
+    #[cfg(test)]
+    fail_before_rename: AtomicBool,
 }
 
 impl FileSessionStore {
@@ -51,6 +53,8 @@ impl FileSessionStore {
             write_lock: Mutex::new(()),
             #[cfg(test)]
             fail_after_rename: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_before_rename: AtomicBool::new(false),
         };
         store.migrate_legacy()?;
         store.remove_stale_temporary()?;
@@ -134,6 +138,12 @@ impl FileSessionStore {
         for record in records.values() {
             writeln!(file, "{}", encode_v6_record(record)).map_err(|error| io_error(&error))?;
         }
+        #[cfg(test)]
+        if self.fail_before_rename.swap(false, Ordering::SeqCst) {
+            return Err(StoreError(
+                "injected failure before committed session-store rename".into(),
+            ));
+        }
         file.sync_all().map_err(|error| io_error(&error))?;
         fs::rename(temporary, &self.path).map_err(|error| io_error(&error))?;
         #[cfg(test)]
@@ -164,6 +174,11 @@ impl FileSessionStore {
     #[cfg(test)]
     fn fail_next_parent_sync_after_rename(&self) {
         self.fail_after_rename.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn fail_next_file_sync_before_rename(&self) {
+        self.fail_before_rename.store(true, Ordering::SeqCst);
     }
 
     fn restrict_existing_file(path: &Path) -> Result<(), StoreError> {
@@ -1372,6 +1387,50 @@ mod tests {
         );
         let reopened = FileSessionStore::open(&state_dir).expect("reopen committed target");
         assert_eq!(reopened.all().expect("read committed target"), vec![record]);
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
+    fn pre_rename_file_sync_failure_retains_the_old_record_and_discards_the_temporary_on_reopen() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-pre-rename-failure-{}", SessionId::new()));
+        let store = FileSessionStore::open(&state_dir).expect("open store");
+        let mut accepted = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-pre-rename-failure".into(),
+            request_fingerprint: "pre-rename-failure".into(),
+            phase: SessionPhase::Accepted,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([28; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "pre-rename-failure".into(),
+        };
+        store
+            .insert(accepted.clone())
+            .expect("persist accepted record");
+        accepted.phase = SessionPhase::Provisioning;
+        store.fail_next_file_sync_before_rename();
+
+        assert_eq!(
+            store.save(accepted.clone()),
+            Err(StoreError(
+                "injected failure before committed session-store rename".into()
+            ))
+        );
+        let mut expected = accepted;
+        expected.phase = SessionPhase::Accepted;
+        let reopened = FileSessionStore::open(&state_dir).expect("reopen old committed target");
+        assert_eq!(reopened.all().expect("read old target"), vec![expected]);
+        assert!(!state_dir.join("sessions.v6.tmp").exists());
         fs::remove_dir_all(state_dir).expect("remove temporary state directory");
     }
 

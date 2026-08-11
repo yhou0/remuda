@@ -116,9 +116,10 @@ that phase. A provider or guest observation never overwrites immutable workload 
    identity through the store boundary. Even compatibility stores that use the trait defaults now reject an
    ambiguous exact lookup. Native durable attempt/idempotency indexes and a bounded public lookup
    API remain open.
-5. crash injection at every save edge. **Started at L1:** a test-only post-rename/parent-sync
-   failure proves reopening adopts the committed v6 target even when the save caller received an
-   error. Pre-write/file-sync injection and daemon compensation/restart matrices remain open.
+5. crash injection at every save edge. **Started at L1:** a test-only pre-rename failure proves
+   reopening retains the old committed target and discards its temporary, while a post-rename/
+   parent-sync failure proves reopening adopts the committed v6 target even when the save caller
+   received an error. Pre-write and daemon compensation/restart matrices remain open.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
    **Implemented at L1 for Tart attachment:** the daemon passes the durable launch to the provider,
    which validates the durable workspace before invoking Tart. Declared attach now uses only the
@@ -139,8 +140,8 @@ to `/bin/cat`.
   `durable_launch: None` and its attach verifier. A v5 fingerprint that declares a workload is
   rejected without parsing its argv. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, stale-temporary removal on restart, and recovery from a simulated
-  post-rename parent-sync failure.
-- L1: `cargo test --workspace` passes 179 tests across 21 suites after the store migration,
+  pre- or post-rename persistence failure.
+- L1: `cargo test --workspace` passes 180 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
@@ -160,7 +161,7 @@ to `/bin/cat`.
 - L2 fake Tart: the fixed relay bootstrap sends the private descriptor after guest-agent readiness;
   exact acknowledgement advances durable launch status from `starting` to `ready`.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
-  workload fixture, pre-write/file-sync injection, daemon compensation after uncertain persistence,
+  workload fixture, pre-write injection, daemon compensation after uncertain persistence,
   relay-ready persistence, full daemon
   restart reconciliation, or relay-based single-workload attach/reconnect.
 
