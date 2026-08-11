@@ -212,11 +212,11 @@ v2 control-frame bound. A v2 response with `ok: false` is still printed as struc
 JSON, but the CLI exits non-zero so automation cannot mistake a typed daemon error for
 success.
 
-The daemon persists each state change by writing `sessions.v5.tmp`, syncing it, and
-atomically renaming it to `sessions.v5`. On first open it migrates `sessions.v1` through
-`sessions.v4` without deleting the source file. The v5 format persists a non-secret SHA-256
-attach-token verifier plus only bootstrap `id`, expiry, guest target, and redacted delivery
-status—never the raw bearer token or bootstrap bytes. The v2 migration preserves the
+The daemon persists each state change by writing `sessions.v6.tmp`, syncing it, and
+atomically renaming it to `sessions.v6`. On first open it migrates `sessions.v1` through
+`sessions.v5` without deleting the source file. The v6 format persists a non-secret SHA-256
+attach-token verifier, redacted bootstrap metadata, and bounded non-secret durable launch facts;
+it never writes the raw bearer token, bootstrap bytes, or a shell command string. The v2 migration preserves the
 no-workspace idempotency fingerprint. On restart it compares durable state with the provider's
 resource list before it admits new work.
 

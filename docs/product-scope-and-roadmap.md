@@ -8,7 +8,7 @@ Scope: a small, host-local execution daemon for starting, attaching to, inspecti
 
 ## Current implementation checkpoint
 
-- Phase 1 Mock control-plane, v2 Hello-first protocol, durable `sessions.v5` migration,
+- Phase 1 Mock control-plane, v2 Hello-first protocol, durable `sessions.v6` migration,
   reconnecting `AttachSession`, workspace authority, and the redacted Mock bootstrap seam are
   implemented at the public daemon boundary. The workspace currently discovers 138 tests, including
   the public single-slot `capacity_busy` admission and Stop→reuse E2E, the short-lived Tart `run`
@@ -670,7 +670,7 @@ Deliverables:
 Current mock-slice status: the framed protocol, durable migration, immutable start,
 inspection, stop, descriptor-safe workspace list/stat/read, and a **mock-only** raw
 `AttachSession` stream are implemented at L0/L1. The attach stream uses a CSPRNG-issued
-256-bit bearer credential; only its SHA-256 verifier is persisted in `sessions.v5`, the raw
+256-bit bearer credential; only its SHA-256 verifier is persisted in `sessions.v6`, the raw
 credential is emitted once in the successful initial `StartSession` response, and it is absent
 from inspect and stop responses. Exact attempt acknowledgement precedes bridged bytes; a clean
 zero-frame detach preserves `Running` for reconnect, while a malformed/oversized frame,
@@ -680,7 +680,7 @@ direct Mock timeout, early-provider-close, and wrong-producer fault cases are co
 The workspace operation remains session-bound host authority only, not a
 physical Tart mount. A Mock-only bootstrap seam now accepts a maximum 32 KiB base64 payload,
 rejects it before admission if expired, retains its raw bytes only in daemon memory, and persists
-only `id`, expiry, guest target, and `pending`/`delivered`/`removed` state in `sessions.v5`.
+only `id`, expiry, guest target, and `pending`/`delivered`/`removed` state in `sessions.v6`.
 It delivers once after the provider's exact attach acknowledgement, fails closed on daemon restart
 while delivery remains pending, and converges on delivery failure. This is not yet a physical
 guest-only `0600` write: Mock readiness fault injection, Tart bootstrap transport, guest-file

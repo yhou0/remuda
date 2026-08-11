@@ -1,6 +1,6 @@
 use crate::{
-    BootstrapMetadata, BootstrapSecret, CapabilitySet, DurableLaunch, ValidationError, WorkloadSpec,
-    WorkspaceRoot,
+    BootstrapMetadata, BootstrapSecret, CapabilitySet, DurableLaunch, ValidationError,
+    WorkloadSpec, WorkspaceRoot,
 };
 use sha2::{Digest, Sha256};
 use std::fmt;

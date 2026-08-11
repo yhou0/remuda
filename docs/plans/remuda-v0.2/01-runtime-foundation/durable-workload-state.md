@@ -1,6 +1,7 @@
 # Durable workload state plan
 
-Status: active — DS-01 types and DS-02 `SessionRecord` field implemented at L0; v6 store encoding/migration remain planned
+Status: active — DS-01/DS-02 v6 encoding and v1-v5 compatibility migration have L1 fixture
+evidence; admission, restart reconciliation, and provider reconstruction remain open
 
 ## User guarantee
 
@@ -37,8 +38,8 @@ stdio, or guest private file contents.
 
 | Source | Migration result |
 |---|---|
-| v1-v4 | existing record semantics preserved; workload kind `legacy_cat`; no relay claimed |
-| v5 record created without workload field | `legacy_cat`; fingerprint preserved by version-aware comparison |
+| v1-v4 | existing record semantics preserved; durable launch remains absent (`None`, meaning legacy); no relay claimed |
+| v5 record created without workload field | durable launch remains absent (`None`, meaning legacy); fingerprint preserved by version-aware comparison |
 | v5 record whose new working-tree fingerprint mentions workload | migration must use an explicit transitional fixture/version marker; never parse argv from fingerprint text |
 | malformed/oversized v6 workload | startup fails closed before provider reconciliation/admission |
 
@@ -84,13 +85,17 @@ that phase. A provider or guest observation never overwrites immutable workload 
 
 ## Implementation slices
 
-1. v6 types and canonical encoding with fixture checksums. **In progress at L0:** `DurableLaunch`
+1. v6 types and canonical encoding with fixture checksums. **Implemented at L1:** `DurableLaunch`
    distinguishes explicit `legacy_cat` from exact `declared_v1` argv and bounds non-secret relay
-   identity/version/workspace/status facts. Store encoding and fixture checksum remain open.
-2. structured immutable launch fields in `SessionRecord`. **Implemented at L0:** every legacy
-   decoder and current request path sets `durable_launch: None`; `None` means legacy semantics,
-   never an implicit declared workload.
-3. v1-v5 migration and explicit transitional fixture.
+   identity/version/workspace/status facts; v6 hex-encodes argv boundaries rather than parsing a
+   fingerprint. Stable external fixture checksums remain open.
+2. structured immutable launch fields in `SessionRecord`. **Implemented at L1:** current records
+   round-trip the optional durable launch; every legacy decoder sets `durable_launch: None`, which
+   means legacy semantics and never an implicit declared workload.
+3. v1-v5 migration and explicit transitional fixture. **Partially implemented at L1:** released
+   v1-v5 shapes migrate directly to v6 without inventing workload facts. The distinct
+   transitional-workload-fingerprint fixture is still required before any release that might have
+   written such a v5 record.
 4. exact lookup indexes/API.
 5. crash injection at every save edge.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
@@ -105,10 +110,12 @@ to `/bin/cat`.
 
 - L0: `cargo test -p remuda-core workload` validates durable launch bounds and preserves the
   explicit workload kind without fingerprint parsing.
-- L0: `SessionRecord` carries an optional durable launch field, while all v1-v5 decode paths
-  explicitly retain `None` pending the v6 encoder.
-- Not yet claimed: `SessionRecord` v6 fields, file encoding, fixture checksum, migration, restart,
-  or provider reconstruction.
+- L1: `cargo test -p remudad store::file` covers v6 round-trips for non-ASCII metadata and exact
+  declared argv, plus v1-v5 source migrations into owner-only `sessions.v6`; a v5 record retains
+  `durable_launch: None` and its attach verifier.
+- L1: `cargo test --workspace` passes 158 tests across 21 suites after the store migration.
+- Not yet claimed: stable external fixture checksums, the transitional v5 workload-fingerprint
+  fixture, save-crash coverage, restart reconciliation, or provider reconstruction.
 
 ## Acceptance gate
 

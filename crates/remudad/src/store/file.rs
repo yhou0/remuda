@@ -2,7 +2,8 @@ use super::{SessionStore, StoreError};
 use crate::token::generate_attach_token;
 use remuda_core::{
     AbsoluteGuestPath, AttachTokenHash, AttemptId, BootstrapDeliveryStatus, BootstrapMetadata,
-    SessionId, SessionPhase, SessionRecord, WorkspaceRoot,
+    DurableLaunch, DurableLaunchStatus, DurableWorkload, SessionId, SessionPhase, SessionRecord,
+    WorkloadSpec, WorkspaceRoot,
 };
 use rustix::process::getuid;
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ use std::sync::Mutex;
 /// Dependency-free, atomically rewritten durable store for a single daemon process.
 pub struct FileSessionStore {
     path: PathBuf,
+    v5_path: PathBuf,
     v4_path: PathBuf,
     v3_path: PathBuf,
     v2_path: PathBuf,
@@ -36,7 +38,8 @@ impl FileSessionStore {
         fs::set_permissions(state_dir.as_ref(), fs::Permissions::from_mode(0o700))
             .map_err(|error| io_error(&error))?;
         let store = Self {
-            path: state_dir.as_ref().join("sessions.v5"),
+            path: state_dir.as_ref().join("sessions.v6"),
+            v5_path: state_dir.as_ref().join("sessions.v5"),
             v4_path: state_dir.as_ref().join("sessions.v4"),
             v3_path: state_dir.as_ref().join("sessions.v3"),
             v2_path: state_dir.as_ref().join("sessions.v2"),
@@ -45,6 +48,7 @@ impl FileSessionStore {
         };
         store.migrate_legacy()?;
         Self::restrict_existing_file(&store.path)?;
+        Self::restrict_existing_file(&store.v5_path)?;
         Self::restrict_existing_file(&store.v4_path)?;
         Self::restrict_existing_file(&store.v3_path)?;
         Self::restrict_existing_file(&store.v2_path)?;
@@ -59,7 +63,7 @@ impl FileSessionStore {
         let contents = fs::read_to_string(&self.path).map_err(|error| io_error(&error))?;
         contents
             .lines()
-            .map(decode_record)
+            .map(decode_v6_record)
             .map(|result| result.map(|record| (record.id.clone(), record)))
             .collect()
     }
@@ -68,7 +72,13 @@ impl FileSessionStore {
         if self.path.exists() {
             return Ok(());
         }
-        let Some((source, decode, preserves_attach_verifier)) = (if self.v4_path.exists() {
+        let Some((source, decode, preserves_attach_verifier)) = (if self.v5_path.exists() {
+            Some((
+                &self.v5_path,
+                decode_v5_record as fn(&str) -> Result<SessionRecord, StoreError>,
+                true,
+            ))
+        } else if self.v4_path.exists() {
             Some((
                 &self.v4_path,
                 decode_v4_record as fn(&str) -> Result<SessionRecord, StoreError>,
@@ -112,7 +122,7 @@ impl FileSessionStore {
     }
 
     fn persist(&self, records: &BTreeMap<SessionId, SessionRecord>) -> Result<(), StoreError> {
-        let temporary = self.path.with_extension("v5.tmp");
+        let temporary = self.path.with_extension("v6.tmp");
         let mut file = File::options()
             .write(true)
             .create(true)
@@ -123,7 +133,7 @@ impl FileSessionStore {
         fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
             .map_err(|error| io_error(&error))?;
         for record in records.values() {
-            writeln!(file, "{}", encode_record(record)).map_err(|error| io_error(&error))?;
+            writeln!(file, "{}", encode_v6_record(record)).map_err(|error| io_error(&error))?;
         }
         file.sync_all().map_err(|error| io_error(&error))?;
         fs::rename(temporary, &self.path).map_err(|error| io_error(&error))
@@ -186,9 +196,9 @@ impl SessionStore for FileSessionStore {
     }
 }
 
-fn encode_record(record: &SessionRecord) -> String {
+fn encode_v6_record(record: &SessionRecord) -> String {
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         record.id,
         record.attempt_id,
         hex_encode(&record.idempotency_key),
@@ -199,11 +209,49 @@ fn encode_record(record: &SessionRecord) -> String {
         encode_workspace_root(record.workspace_root.as_ref()),
         hex_encode_bytes(record.attach_token_hash.as_bytes()),
         encode_bootstrap_metadata(record.bootstrap.as_ref()),
+        encode_durable_launch(record.durable_launch.as_ref()),
         hex_encode(&record.causation_id)
     )
 }
 
-fn decode_record(line: &str) -> Result<SessionRecord, StoreError> {
+fn decode_v6_record(line: &str) -> Result<SessionRecord, StoreError> {
+    let fields: Vec<_> = line.split('\t').collect();
+    let [
+        id,
+        attempt_id,
+        idempotency_key,
+        fingerprint,
+        phase,
+        resource,
+        cwd,
+        workspace_root,
+        attach_token_hash,
+        bootstrap,
+        durable_launch,
+        causation,
+    ] = fields.as_slice()
+    else {
+        return Err(StoreError("corrupt session store record shape".into()));
+    };
+    Ok(SessionRecord {
+        id: SessionId::parse(*id).map_err(|_| StoreError("corrupt session ID".into()))?,
+        attempt_id: AttemptId::parse(*attempt_id)
+            .map_err(|_| StoreError("corrupt immutable attempt ID".into()))?,
+        idempotency_key: hex_decode(idempotency_key)?,
+        request_fingerprint: hex_decode(fingerprint)?,
+        phase: SessionPhase::parse(phase)
+            .ok_or_else(|| StoreError("corrupt session phase".into()))?,
+        provider_resource_id: decode_option(resource)?,
+        guest_cwd: decode_option(cwd)?,
+        workspace_root: decode_workspace_root(workspace_root)?,
+        attach_token_hash: decode_attach_token_hash(attach_token_hash)?,
+        bootstrap: decode_bootstrap_metadata(bootstrap)?,
+        durable_launch: decode_durable_launch(durable_launch)?,
+        causation_id: hex_decode(causation)?,
+    })
+}
+
+fn decode_v5_record(line: &str) -> Result<SessionRecord, StoreError> {
     let fields: Vec<_> = line.split('\t').collect();
     let [
         id,
@@ -219,7 +267,7 @@ fn decode_record(line: &str) -> Result<SessionRecord, StoreError> {
         causation,
     ] = fields.as_slice()
     else {
-        return Err(StoreError("corrupt session store record shape".into()));
+        return Err(StoreError("corrupt v5 session store record shape".into()));
     };
     Ok(SessionRecord {
         id: SessionId::parse(*id).map_err(|_| StoreError("corrupt session ID".into()))?,
@@ -381,6 +429,86 @@ fn decode_option(value: &str) -> Result<Option<String>, StoreError> {
     }
 }
 
+fn encode_durable_launch(value: Option<&DurableLaunch>) -> String {
+    let Some(launch) = value else {
+        return "-".into();
+    };
+    let workload = match &launch.workload {
+        DurableWorkload::LegacyCat => "legacy_cat".into(),
+        DurableWorkload::DeclaredV1(workload) => format!(
+            "declared_v1:{}",
+            workload
+                .argv()
+                .iter()
+                .map(|argument| hex_encode(argument))
+                .collect::<Vec<_>>()
+                .join(":")
+        ),
+    };
+    format!(
+        "{workload};{};{};{};{};{}",
+        launch.descriptor_version,
+        launch.relay_protocol_version,
+        hex_encode(&launch.relay_identity),
+        hex_encode(launch.guest_workspace.as_str()),
+        launch.status.as_str()
+    )
+}
+
+fn decode_durable_launch(value: &str) -> Result<Option<DurableLaunch>, StoreError> {
+    if value == "-" {
+        return Ok(None);
+    }
+    let fields = value.split(';').collect::<Vec<_>>();
+    let [
+        workload,
+        descriptor_version,
+        relay_protocol_version,
+        relay_identity,
+        guest_workspace,
+        status,
+    ] = fields.as_slice()
+    else {
+        return Err(StoreError("corrupt v6 durable launch shape".into()));
+    };
+    let workload = if *workload == "legacy_cat" {
+        DurableWorkload::LegacyCat
+    } else if let Some(arguments) = workload.strip_prefix("declared_v1:") {
+        let arguments = arguments
+            .split(':')
+            .map(hex_decode)
+            .collect::<Result<Vec<_>, _>>()?;
+        DurableWorkload::DeclaredV1(
+            WorkloadSpec::new(arguments)
+                .map_err(|_| StoreError("corrupt v6 declared workload".into()))?,
+        )
+    } else {
+        return Err(StoreError("corrupt v6 workload kind".into()));
+    };
+    let status = match *status {
+        "not-started" => DurableLaunchStatus::NotStarted,
+        "starting" => DurableLaunchStatus::Starting,
+        "ready" => DurableLaunchStatus::Ready,
+        "terminal" => DurableLaunchStatus::Terminal,
+        _ => return Err(StoreError("corrupt v6 relay status".into())),
+    };
+    DurableLaunch::new(
+        workload,
+        descriptor_version
+            .parse()
+            .map_err(|_| StoreError("corrupt v6 descriptor version".into()))?,
+        relay_protocol_version
+            .parse()
+            .map_err(|_| StoreError("corrupt v6 relay version".into()))?,
+        hex_decode(relay_identity)?,
+        AbsoluteGuestPath::parse(hex_decode(guest_workspace)?)
+            .map_err(|_| StoreError("corrupt v6 guest workspace".into()))?,
+        status,
+    )
+    .map(Some)
+    .map_err(|_| StoreError("corrupt v6 durable launch".into()))
+}
+
 fn encode_workspace_root(value: Option<&WorkspaceRoot>) -> String {
     value.map_or_else(|| "-".into(), |root| hex_encode(root.as_str()))
 }
@@ -496,12 +624,12 @@ mod tests {
             durable_launch: None,
             causation_id: "ticket-42".into(),
         };
-        let encoded = encode_record(&record);
+        let encoded = encode_v6_record(&record);
         assert!(
             !encoded.contains(attach_token.as_str()),
             "the private store may contain only a non-secret verifier"
         );
-        assert_eq!(decode_record(&encoded).expect("decode"), record);
+        assert_eq!(decode_v6_record(&encoded).expect("decode"), record);
     }
 
     #[test]
@@ -529,9 +657,46 @@ mod tests {
             causation_id: "bootstrap-store-test".into(),
         };
 
-        let encoded = encode_record(&record);
+        let encoded = encode_v6_record(&record);
         assert!(!encoded.contains("seeded-bootstrap-marker-must-not-persist"));
-        assert_eq!(decode_record(&encoded).expect("decode"), record);
+        assert_eq!(decode_v6_record(&encoded).expect("decode"), record);
+    }
+
+    #[test]
+    fn v6_round_trips_exact_declared_workload_without_shell_reconstruction() {
+        let durable_launch = DurableLaunch::new(
+            DurableWorkload::DeclaredV1(
+                WorkloadSpec::new(vec![
+                    "/usr/local/bin/remuda-fixture".into(),
+                    "--label=hello world;not-a-field".into(),
+                ])
+                .expect("valid declared argv"),
+            ),
+            1,
+            1,
+            "relay-v6-fixture".into(),
+            AbsoluteGuestPath::parse("/Users/admin/remuda workspace").expect("workspace"),
+            DurableLaunchStatus::Ready,
+        )
+        .expect("durable launch");
+        let record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-v6-declared".into(),
+            request_fingerprint: "must-not-reconstruct-argv".into(),
+            phase: SessionPhase::Running,
+            provider_resource_id: Some("vm-v6".into()),
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([6; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: Some(durable_launch),
+            causation_id: "v6-declared".into(),
+        };
+
+        let encoded = encode_v6_record(&record);
+        assert!(!encoded.contains("--label=hello world;not-a-field"));
+        assert_eq!(decode_v6_record(&encoded).expect("decode"), record);
     }
 
     #[test]
@@ -556,7 +721,7 @@ mod tests {
         let records = store.all().expect("read migrated records");
 
         assert!(state_dir.join("sessions.v1").exists());
-        assert!(state_dir.join("sessions.v5").exists());
+        assert!(state_dir.join("sessions.v6").exists());
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id, legacy_id);
         assert!(records[0].attempt_id.as_str().starts_with("att_legacy_"));
@@ -595,7 +760,7 @@ mod tests {
         let records = store.all().expect("read v4 records");
 
         assert!(state_dir.join("sessions.v2").exists());
-        assert!(state_dir.join("sessions.v5").exists());
+        assert!(state_dir.join("sessions.v6").exists());
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id, id);
         assert_eq!(records[0].workspace_root, None);
@@ -635,7 +800,7 @@ mod tests {
         let records = store.all().expect("read v5 records");
 
         assert!(state_dir.join("sessions.v3").exists());
-        assert!(state_dir.join("sessions.v5").exists());
+        assert!(state_dir.join("sessions.v6").exists());
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id, id);
         assert_eq!(
@@ -682,11 +847,49 @@ mod tests {
         let records = store.all().expect("read v5 records");
 
         assert!(state_dir.join("sessions.v4").exists());
-        assert!(state_dir.join("sessions.v5").exists());
+        assert!(state_dir.join("sessions.v6").exists());
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id, id);
         assert_eq!(records[0].attach_token_hash, token_hash);
         assert_eq!(records[0].bootstrap, None);
+
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
+    fn opening_a_v5_store_preserves_legacy_semantics_and_writes_v6() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-v5-migration-{}", SessionId::new()));
+        fs::create_dir(&state_dir).expect("create temporary state directory");
+        let id = SessionId::new();
+        let attempt_id = AttemptId::new();
+        let token_hash = remuda_core::AttachToken::from_random_bytes([9; 32]).verifier();
+        let v5_record = format!(
+            "{id}\t{attempt_id}\t{}\t{}\trunning\t{}\t{}\t{}\t{}\t-\t{}\n",
+            hex_encode("idem-v5"),
+            hex_encode("fingerprint-v5"),
+            hex_encode("vm-v5"),
+            hex_encode("/workspace-v5"),
+            hex_encode("/private/workspace-v5"),
+            hex_encode_bytes(token_hash.as_bytes()),
+            hex_encode("legacy-v5-causation")
+        );
+        fs::write(state_dir.join("sessions.v5"), v5_record).expect("write v5 store fixture");
+
+        let store = FileSessionStore::open(&state_dir).expect("migrate v5 store");
+        let records = store.all().expect("read v6 records");
+
+        assert!(state_dir.join("sessions.v5").exists());
+        assert!(state_dir.join("sessions.v6").exists());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, id);
+        assert_eq!(records[0].attach_token_hash, token_hash);
+        assert_eq!(records[0].durable_launch, None);
 
         fs::remove_dir_all(state_dir).expect("remove temporary state directory");
     }
@@ -727,7 +930,7 @@ mod tests {
             0o700
         );
         assert_eq!(
-            fs::metadata(state_dir.join("sessions.v5"))
+            fs::metadata(state_dir.join("sessions.v6"))
                 .expect("read current store metadata")
                 .permissions()
                 .mode()

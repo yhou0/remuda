@@ -1,6 +1,6 @@
 # Work breakdown structure
 
-Status: active backlog — current increment R1; LD-01 and LD-02 have L0 implementation evidence
+Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementation evidence
 
 ## Current execution checkpoint (2026-08-11)
 
@@ -16,8 +16,9 @@ Status: active backlog — current increment R1; LD-01 and LD-02 have L0 impleme
 | GR-02 | implemented (L2) | Local Unix-socket fixture proves one child, identical bootstrap, conflict, inspection, and private path modes. |
 | GR-03 | implemented (L2 fixture) | Exact sequential attach/detach/reconnect and binary echo reuse one child PID; provider/Tart composition remains GR-04/LD-05 work. |
 | GR-05 | implemented (normal L2) | Idempotent fixture stop removes child, socket, and private directory after absence evidence; injected failure/retry remains open. |
-| DS-01 | in progress (L0) | Durable non-secret launch type separates legacy-cat from declared argv; connect it to `sessions.v6` encoding next. |
-| DS-02 | in progress (L0) | `SessionRecord` reserves a structured optional durable launch field; v6 file persistence remains next. |
+| DS-01 | implemented (L1 slice) | `sessions.v6` canonically hex-encodes exact declared argv and durable relay facts; external fixture checksums remain open. |
+| DS-02 | implemented (L1 slice) | `SessionRecord` durable launch fields round-trip in v6; v1-v5 sources preserve legacy (`None`) semantics. Admission and restart reconstruction remain DS-04..05/GR-04 work. |
+| DS-03 | in progress (L1 slice) | v1-v5 decoders migrate to v6 without deriving argv from fingerprints; transitional v5-fingerprint and rename/crash fixtures remain open. |
 
 LD-01/LD-02 do not satisfy the R1 exit gate: no L2 delivery, replay, cleanup, or physical evidence
 exists yet.

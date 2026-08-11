@@ -95,7 +95,7 @@ fn bootstrap_payload_is_redacted_delivered_once_and_removed_on_stop() {
     .expect("StartSession JSON");
     assert!(started.contains(r#""ok":true"#));
     assert!(!started.contains(SECRET_MARKER));
-    assert_marker_absent(&state_dir.join("sessions.v5"));
+    assert_marker_absent(&state_dir.join("sessions.v6"));
     let session_id = json_field(&started, "session_id");
     let attempt_id = json_field(&started, "attempt_id");
     let attach_token = json_field(&started, "attach_token");
@@ -137,7 +137,7 @@ fn bootstrap_payload_is_redacted_delivered_once_and_removed_on_stop() {
     .expect("InspectSessions JSON");
     assert!(delivered.contains(r#""delivery_status":"delivered"#));
     assert!(!delivered.contains(SECRET_MARKER));
-    assert_marker_absent(&state_dir.join("sessions.v5"));
+    assert_marker_absent(&state_dir.join("sessions.v6"));
 
     let stopped = String::from_utf8(
         daemon
@@ -160,7 +160,7 @@ fn bootstrap_payload_is_redacted_delivered_once_and_removed_on_stop() {
     .expect("InspectSessions JSON");
     assert!(removed.contains(r#""delivery_status":"removed"#));
     assert!(!removed.contains(SECRET_MARKER));
-    assert_marker_absent(&state_dir.join("sessions.v5"));
+    assert_marker_absent(&state_dir.join("sessions.v6"));
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn expired_bootstrap_is_rejected_before_any_session_or_provider_side_effect() {
     assert!(!expired.contains(SECRET_MARKER));
     let sessions = daemon.call_v1("PS\n").expect("inspect rejected admission");
     assert!(!sessions.contains("SESSION"), "{sessions}");
-    assert!(!state_dir.join("sessions.v5").exists());
+    assert!(!state_dir.join("sessions.v6").exists());
 }
 
 #[test]
@@ -219,5 +219,5 @@ fn bootstrap_target_inside_the_provider_workspace_is_rejected_before_private_del
 
     let sessions = daemon.call_v1("PS\n").expect("inspect rejected attachment");
     assert!(sessions.contains("\tdestroyed\t"), "{sessions}");
-    assert_marker_absent(&state_dir.join("sessions.v5"));
+    assert_marker_absent(&state_dir.join("sessions.v6"));
 }
