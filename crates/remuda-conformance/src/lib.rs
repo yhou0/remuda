@@ -172,6 +172,53 @@ pub fn mock_daemon_scenarios(root: impl AsRef<Path>) -> Result<(), String> {
     mock_daemon_author_actionable_scenario(root)
 }
 
+/// Executes the incompatible-Hello fixture against a separately spawned mock daemon process.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when an incompatible initial Hello is not rejected without a
+/// session side effect.
+pub fn mock_daemon_process_hello_incompatible_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("wire/malformed/hello-unsupported-version.json"))
+        .map_err(|error| format!("read incompatible Hello fixture: {error}"))?;
+    if parse_v2_request(&bytes).err().map(V2WireError::code) != Some("protocol_incompatible") {
+        return Err("incompatible Hello fixture did not reject as protocol-incompatible".into());
+    }
+    let mut daemon = ProcessDaemon::start(daemon_binary.as_ref(), 1)?;
+    let mut client = UnixStream::connect(daemon.socket_path())
+        .map_err(|error| format!("connect process daemon incompatible Hello: {error}"))?;
+    let fixture =
+        std::str::from_utf8(&bytes).map_err(|_| "incompatible Hello fixture is not UTF-8")?;
+    write_control_frame(&mut client, fixture)?;
+    client
+        .shutdown(Shutdown::Write)
+        .map_err(|error| format!("finish incompatible Hello request: {error}"))?;
+    let response = read_control_frame(&mut client)?;
+    let response =
+        parse_v2_response(&response).map_err(|_| "incompatible Hello response was invalid")?;
+    let error = response
+        .error
+        .filter(|_| !response.ok && response.body.is_none())
+        .ok_or("incompatible Hello did not return an operation error")?;
+    if error.operation != "Hello"
+        || error.phase != "wire"
+        || error.class != "author_actionable"
+        || error.retryable
+        || error.code != "protocol_incompatible"
+    {
+        return Err("incompatible Hello returned an unexpected typed outcome".into());
+    }
+    if read_process_daemon_sessions(daemon.socket_path())?.contains("OK\tSESSION") {
+        return Err("incompatible Hello allocated a durable session".into());
+    }
+    daemon.assert_running()
+}
+
 /// Executes the capacity scenario against a separately spawned `remudad --provider mock` process.
 ///
 /// # Errors
@@ -527,6 +574,7 @@ pub fn mock_daemon_process_scenarios(
 ) -> Result<(), String> {
     let root = root.as_ref();
     let daemon_binary = daemon_binary.as_ref();
+    mock_daemon_process_hello_incompatible_scenario(root, daemon_binary)?;
     mock_daemon_process_capacity_scenario(root, daemon_binary)?;
     mock_daemon_process_author_actionable_scenario(root, daemon_binary)?;
     mock_daemon_process_response_loss_scenario(root, daemon_binary)?;
@@ -1490,7 +1538,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 23 })
+            Ok(DecodeOnlyReport { fixture_count: 24 })
         );
     }
 

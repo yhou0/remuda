@@ -17,9 +17,10 @@ v6-store evidence: durable launch facts and exact declared argv round-trip, v1-v
 legacy semantics, and a v5 fingerprint that declares a workload fails closed rather than being
 reconstructed. Restart reconciliation and production relay reconstruction remain open.
 
-The public conformance corpus now has 23 SHA-256-pinned fixtures and a decode-only validator, plus
-seven daemon-process Mock scenarios covering capacity, immutable replay, Start/Stop response loss,
-daemon restart, binary attach/half-close, and attach reconnect. This is L0/L1 local evidence, not
+The public conformance corpus now has 24 SHA-256-pinned fixtures and a decode-only validator, plus
+eight daemon-process Mock scenarios covering incompatible-Hello rejection before allocation,
+capacity, immutable replay, Start/Stop response loss, daemon restart, binary attach/half-close,
+and attach reconnect. This is L0/L1 local evidence, not
 an independent-client or physical guest claim. IMG-02's deterministic fixture source is executable
 and tested, but current physical image work is capacity-gated: Tart is healthy, yet the 50 GiB
 cached base sits beside only 29 GiB free space, so no clone/build is attempted without dedicated

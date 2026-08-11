@@ -9,6 +9,8 @@ const HELLO: &str = include_str!("../../../conformance/wire/requests/hello-v2.js
 const HELLO_FRAME_HEX: &str = include_str!("../../../conformance/wire/frames/hello-v2.hex");
 const HELLO_UNKNOWN_FIELD: &str =
     include_str!("../../../conformance/wire/malformed/hello-unknown-field.json");
+const HELLO_UNSUPPORTED_VERSION: &str =
+    include_str!("../../../conformance/wire/malformed/hello-unsupported-version.json");
 const HELLO_OK_RESPONSE: &str =
     include_str!("../../../conformance/wire/responses/hello-ok-v2.json");
 const HELLO_OK_RESPONSE_FRAME_HEX: &str =
@@ -56,6 +58,12 @@ fn manifest_pins_the_supported_hello_fixture_hashes() {
     }));
     assert!(fixtures.iter().any(|fixture| {
         fixture["id"] == "CF-004-response" && fixture["expected_error"] == "malformed_response"
+    }));
+    assert!(fixtures.iter().any(|fixture| {
+        fixture["id"] == "CF-014-hello-incompatible"
+            && fixture["expected_error"] == "protocol_incompatible"
+            && fixture["sha256"]
+                == "299e61ec5e9c3bb454b9e1e4d81ceae8888afc15bfc6ab45305498bdc2b7823a"
     }));
     assert!(fixtures.iter().any(|fixture| {
         fixture["id"] == "CF-013-hello-identity"
@@ -116,6 +124,14 @@ fn cf004_hello_unknown_field_fixture_has_a_stable_hash_and_typed_rejection() {
     assert_eq!(
         parse_v2_request(HELLO_UNKNOWN_FIELD.as_bytes()),
         Err(V2WireError::MalformedRequest)
+    );
+    assert_eq!(
+        format!("{:x}", Sha256::digest(HELLO_UNSUPPORTED_VERSION.as_bytes())),
+        "299e61ec5e9c3bb454b9e1e4d81ceae8888afc15bfc6ab45305498bdc2b7823a"
+    );
+    assert_eq!(
+        parse_v2_request(HELLO_UNSUPPORTED_VERSION.as_bytes()),
+        Err(V2WireError::ProtocolIncompatible)
     );
 }
 

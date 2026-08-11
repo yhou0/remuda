@@ -1,0 +1,1 @@
+{"protocol":{"major":2,"minor":0},"request_id":"cf-hello-incompatible-001","operation":"Hello","body":{"client_name":"conformance-fixture","supported_versions":[{"major":1,"minor":0}]}}

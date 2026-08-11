@@ -17,6 +17,13 @@
       "sha256": "cbbd0af65923bf8dc8da42c251d6307bb8c6e341fd46e176648ad25144b1e220"
     },
     {
+      "id": "CF-014-hello-incompatible",
+      "kind": "v2_control_malformed",
+      "path": "wire/malformed/hello-unsupported-version.json",
+      "expected_error": "protocol_incompatible",
+      "sha256": "299e61ec5e9c3bb454b9e1e4d81ceae8888afc15bfc6ab45305498bdc2b7823a"
+    },
+    {
       "id": "CF-013-hello-identity",
       "kind": "v2_hello_response",
       "path": "wire/responses/hello-ok-v2.json",

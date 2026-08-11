@@ -8,9 +8,10 @@ The initial corpus pins both the Hello request and its successful typed identity
 
 The manifest pins each fixture with SHA-256. Consumers should validate the checksum before parsing,
 compare typed outcomes (never evidence prose), and treat every fixture as non-secret test data.
-This BASE-03/CF-01/CF-03 slice freezes Hello negotiation and identity, a declared-workload
-StartSession request, one typed Doctor capacity error, closed-schema/correlation negatives, and a
-decision scenario for each published consumer outcome. Seven process-level lifecycle scenarios are
+This BASE-03/CF-01/CF-03 slice freezes Hello negotiation and identity (including an incompatible
+version negative), a declared-workload StartSession request, one typed Doctor capacity error,
+closed-schema/correlation negatives, and a decision scenario for each published consumer outcome.
+Eight process-level lifecycle scenarios are
 also published for the Mock daemon boundary.
 
 Run the reference decoder from the workspace root:
@@ -41,9 +42,9 @@ cargo build -p remudad
 cargo run -p remuda-conformance -- mock-daemon-process target/debug/remudad
 ```
 
-This mode starts `remudad serve --provider mock` for capacity, immutable replay, StartSession
-response-loss replay, daemon restart/replay, StopSession response-loss replay, binary attach, and
-attach reconnect.
+This mode starts `remudad serve --provider mock` for incompatible Hello rejection before any
+session allocation, capacity, immutable replay, StartSession response-loss replay, daemon
+restart/replay, StopSession response-loss replay, binary attach, and attach reconnect.
 It reads public `PS` output to confirm exactly one durable session is retained where applicable;
 response loss deliberately abandons the first response, while restart terminates the first process
 and reuses only its state directory. Attach credentials are runtime-only and its public fixture

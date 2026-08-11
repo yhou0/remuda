@@ -55,7 +55,8 @@ The public wire crate also exposes closed response-envelope and Hello-identity p
 independent client, and the reference Rust client now consumes those parsers for Hello, operation,
 and attach responses. `remuda-conformance decode-only` validates the same public assets with manifest version,
 path-confinement, checksum, exact-frame, typed-decode, and mismatch checks. This establishes a
-public, language-neutral format with two in-process and seven daemon-process lifecycle executions;
+public, language-neutral format with two in-process and eight daemon-process lifecycle executions,
+including incompatible-Hello rejection before allocation;
 it does not yet provide physical guest relay/Tart attach evidence or an independent client result.
 
 `expected/decisions.json` now adds the L0 CF-04 decision contract for seven critical outcomes:
