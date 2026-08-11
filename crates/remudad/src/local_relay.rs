@@ -69,6 +69,8 @@ impl std::error::Error for LocalRelayError {}
 pub(crate) struct LocalRelayFixture {
     root: PathBuf,
     entries: BTreeMap<SessionId, LocalRelayEntry>,
+    #[cfg(test)]
+    fail_private_removal_once: bool,
 }
 
 struct LocalRelayEntry {
@@ -103,6 +105,8 @@ impl LocalRelayFixture {
         Ok(Self {
             root,
             entries: BTreeMap::new(),
+            #[cfg(test)]
+            fail_private_removal_once: false,
         })
     }
 
@@ -285,6 +289,8 @@ impl LocalRelayFixture {
 
     /// Removes the known child and all private fixture state for one identity.
     pub(crate) fn stop(&mut self, session_id: &SessionId) -> Result<(), LocalRelayError> {
+        #[cfg(test)]
+        let inject_private_removal_failure = std::mem::take(&mut self.fail_private_removal_once);
         let Some(entry) = self.entries.get_mut(session_id) else {
             return Ok(());
         };
@@ -310,6 +316,10 @@ impl LocalRelayFixture {
             }
             Err(_) => return Err(LocalRelayError::Infrastructure),
         }
+        #[cfg(test)]
+        if inject_private_removal_failure {
+            return Err(LocalRelayError::Infrastructure);
+        }
         fs::remove_dir_all(&entry.directory).map_err(|_| LocalRelayError::Infrastructure)?;
         let entry = self
             .entries
@@ -318,12 +328,19 @@ impl LocalRelayFixture {
         drop(entry.listener);
         Ok(())
     }
+
+    #[cfg(test)]
+    fn fail_next_private_removal(&mut self) {
+        self.fail_private_removal_once = true;
+    }
 }
 
 fn refresh_child_phase(entry: &mut LocalRelayEntry) -> Result<(), LocalRelayError> {
     match entry.child.try_wait() {
-        Ok(Some(_)) => entry.phase = GuestRelayPhase::Failed,
-        Ok(None) => {}
+        Ok(Some(_)) if entry.phase != GuestRelayPhase::Stopping => {
+            entry.phase = GuestRelayPhase::Failed;
+        }
+        Ok(Some(_) | None) => {}
         Err(_) => return Err(LocalRelayError::Infrastructure),
     }
     Ok(())
@@ -706,5 +723,39 @@ mod tests {
         fixture
             .stop(descriptor.session_id())
             .expect("repeated stop");
+    }
+
+    #[test]
+    fn stop_private_removal_failure_retains_stopping_state_until_a_retry_proves_absence() {
+        let root = fixture_root();
+        let mut fixture = LocalRelayFixture::new(root.clone()).expect("private fixture root");
+        let descriptor = descriptor(
+            "att-local-stop-retry",
+            vec!["/bin/sleep".into(), "60".into()],
+        );
+        fixture
+            .bootstrap(descriptor.clone())
+            .expect("start child before injected stop failure");
+        let directory = root.join(descriptor.session_id().as_str());
+        fixture.fail_next_private_removal();
+
+        assert_eq!(
+            fixture.stop(descriptor.session_id()),
+            Err(LocalRelayError::Infrastructure)
+        );
+        assert!(
+            directory.exists(),
+            "failed cleanup retains private evidence"
+        );
+        assert_eq!(
+            fixture.inspect(descriptor.session_id()),
+            Some(GuestRelayPhase::Stopping)
+        );
+
+        fixture
+            .stop(descriptor.session_id())
+            .expect("retry removes the reaped child and private directory");
+        assert!(!directory.exists());
+        assert_eq!(fixture.inspect(descriptor.session_id()), None);
     }
 }

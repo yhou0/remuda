@@ -1,7 +1,7 @@
 # Guest single-workload relay plan
 
 Status: active — GR-01 implemented at L0; local fixture behavior and fixed host/fake-Tart attach
-admission are at L2; production relay, reconciliation, and failure-retry cleanup remain planned
+admission are at L2; production relay, reconciliation, and physical failure-retry cleanup remain planned
 
 ## User guarantee
 
@@ -136,9 +136,11 @@ After daemon restart:
    bearer against the bootstrapped descriptor verifier, permits one sequential attachment, returns
    detach to `Ready`, and reuses the original child PID. Persistent relay endpoint composition and
    physical proof remain open.
-4. stop and descriptor removal. **Implemented at L2 for normal cleanup:** stop first marks the
+4. stop and descriptor removal. **Implemented at fixture L2:** stop first marks the
    fixture `Stopping`, retains it on child/private-path failures, then removes the child/socket/
-   directory only after absence evidence. Failure injection and descriptor-file removal remain open.
+   directory only after absence evidence. An injected private-directory removal failure retains
+   `Stopping` through inspection and completes only on a later retry. Descriptor-file removal,
+   Tart VM delete retry, and physical cleanup remain open.
 5. durable inspect and restart reconciliation. **Started at L1/L2:** the provider contract exposes
    no-side-effect relay inspection evidence (session, attempt, relay identity, and relay phase).
    During restart, a declared `Booting`/`Running` record is retained only when all immutable facts
@@ -176,11 +178,12 @@ permissions, symlinks, and secret scans.
   launch without another create, while a mismatched attempt is compensated. Tart uses only fixed
   `remuda-relay inspect` argv and rejects malformed/unknown-phase responses; see the
   [inspection receipt](../../../evaluation-receipts/2026-08-11-gr04-relay-inspection-l2.md).
-- L2: normal and repeated `stop` remove the child/socket/private directory; failure-injection and
-  physical cleanup proof remain open.
+- L2: normal and repeated `stop` remove the child/socket/private directory; an injected
+  private-directory removal failure retains `Stopping` until retry completes. Tart VM delete retry
+  and physical cleanup proof remain open.
 - Not yet claimed: production guest inspection, a production guest relay, attachment bridge byte
   integrity across a persistent endpoint, daemon restart reattachment, symlink/owner mutation detection, bounded
-  output, cleanup retry, or physical behavior.
+  output, Tart VM cleanup retry, or physical behavior.
 
 ## Acceptance gate
 
