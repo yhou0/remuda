@@ -222,6 +222,73 @@ pub fn mock_daemon_process_capacity_scenario(
     daemon.assert_running()
 }
 
+/// Executes the immutable replay scenario against a separately spawned mock daemon process.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when the supplied daemon binary does not reject a changed attempt
+/// under the pinned idempotency key or exposes more than one public session record.
+pub fn mock_daemon_process_author_actionable_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/author-actionable.json"))
+        .map_err(|error| format!("read author-actionable scenario: {error}"))?;
+    validate_decision_scenario(&bytes)
+        .map_err(|error| format!("author-actionable scenario: {error}"))?;
+    let scenario: DecisionScenario = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("decode author-actionable scenario: {error}"))?;
+    let mut daemon = ProcessDaemon::start(daemon_binary.as_ref(), 2)?;
+    let first = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-author-first",
+        "att-cf-process-author-first",
+        &scenario.request.idempotency_key,
+    )?;
+    if !first.ok || first.error.is_some() {
+        return Err("process author-actionable first StartSession was not accepted".into());
+    }
+    let replay = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-author-replay",
+        "att-cf-process-author-replay",
+        &scenario.request.idempotency_key,
+    )?;
+    let error = replay
+        .error
+        .filter(|_| !replay.ok && replay.body.is_none())
+        .ok_or("process author-actionable replay was not an operation error")?;
+    if error.operation != scenario.request.operation
+        || error.class != scenario.outcome.class
+        || error.code != "idempotency_conflict"
+        || error.retryable
+    {
+        return Err("process author-actionable replay returned an unexpected typed outcome".into());
+    }
+    let sessions = read_process_daemon_sessions(daemon.socket_path())?;
+    if sessions.matches("OK\tSESSION").count() != 1 {
+        return Err("process author-actionable replay did not retain exactly one session".into());
+    }
+    daemon.assert_running()
+}
+
+/// Executes every currently daemon-process-backed public mock scenario.
+///
+/// # Errors
+///
+/// Returns the first non-secret process scenario failure.
+pub fn mock_daemon_process_scenarios(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    let daemon_binary = daemon_binary.as_ref();
+    mock_daemon_process_capacity_scenario(root, daemon_binary)?;
+    mock_daemon_process_author_actionable_scenario(root, daemon_binary)
+}
+
 struct ProcessDaemon {
     child: Child,
     directory: PathBuf,
