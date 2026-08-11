@@ -17,6 +17,8 @@
   destroys its created provider resource and durably records `Destroyed`.
 - Evidence: a committed `Stopping` error leaves the resource intact for the failing caller, and a
   fresh daemon observes that durable cleanup intent plus provider presence, then destroys it.
+- Evidence: a committed `Destroyed` error occurs after provider deletion; a fresh daemon retains
+  the terminal record and does not repeat cleanup.
 - Not covered: pre-write or operating-system file/directory-sync fault injection, daemon
-  compensation after uncertain Destroyed persistence, multiple writers, relay restart reconciliation, or
+  non-memory crash injection, multiple writers, relay restart reconciliation, or
   physical host crash evidence.

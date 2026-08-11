@@ -919,6 +919,81 @@ fn restart_retries_cleanup_after_a_post_commit_stopping_error() {
 }
 
 #[derive(Clone)]
+struct CommitThenFailDestroyedStore {
+    inner: MemoryStore,
+    fail_destroyed_once: Arc<AtomicBool>,
+}
+
+impl Default for CommitThenFailDestroyedStore {
+    fn default() -> Self {
+        Self {
+            inner: MemoryStore::default(),
+            fail_destroyed_once: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl SessionStore for CommitThenFailDestroyedStore {
+    fn all(&self) -> Result<Vec<remuda_core::SessionRecord>, StoreError> {
+        self.inner.all()
+    }
+
+    fn insert(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.inner.insert(record)
+    }
+
+    fn save(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        if record.phase == SessionPhase::Destroyed
+            && self.fail_destroyed_once.swap(false, Ordering::SeqCst)
+        {
+            self.inner.save(record)?;
+            return Err(StoreError(
+                "injected post-commit failure while persisting Destroyed".into(),
+            ));
+        }
+        self.inner.save(record)
+    }
+}
+
+#[test]
+fn restart_preserves_a_post_commit_destroyed_record_without_repeating_cleanup() {
+    let provider = MockProvider::default();
+    let store = CommitThenFailDestroyedStore::default();
+    let first = Daemon::new(provider.clone(), store.clone(), 1);
+    let record = first
+        .request(&spec(), "post-commit-destroyed-start")
+        .value
+        .expect("start accepted");
+
+    let stop = first.stop_and_destroy(&record.id, "post-commit-destroyed-stop");
+
+    assert_eq!(stop.failure, Some(FailureClass::TransientInfrastructure));
+    assert!(
+        provider
+            .list()
+            .expect("provider was deleted once")
+            .is_empty()
+    );
+    assert_eq!(
+        store.all().expect("read committed terminal result")[0].phase,
+        SessionPhase::Destroyed
+    );
+
+    let restarted = Daemon::new(provider.clone(), store.clone(), 1);
+    assert!(
+        restarted
+            .reconcile()
+            .expect("reconcile committed terminal record")
+            .is_empty()
+    );
+    assert!(provider.list().expect("provider remains absent").is_empty());
+    assert_eq!(
+        store.all().expect("terminal record remains")[0].phase,
+        SessionPhase::Destroyed
+    );
+}
+
+#[derive(Clone)]
 struct CreateThenFailProvider {
     inner: MockProvider,
 }
