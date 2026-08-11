@@ -13,6 +13,10 @@ const HELLO_OK_RESPONSE: &str =
     include_str!("../../../conformance/wire/responses/hello-ok-v2.json");
 const HELLO_RESPONSE_REQUEST_ID_MISMATCH: &str =
     include_str!("../../../conformance/wire/malformed/hello-response-request-id-mismatch.json");
+const START_SESSION_DECLARED: &str =
+    include_str!("../../../conformance/wire/requests/start-session-declared-v2.json");
+const START_SESSION_WORKLOAD_UNKNOWN_FIELD: &str =
+    include_str!("../../../conformance/wire/malformed/start-session-workload-unknown-field.json");
 
 fn decode_hex(value: &str) -> Vec<u8> {
     let value = value.trim();
@@ -51,6 +55,11 @@ fn manifest_pins_the_supported_hello_fixture_hashes() {
             && fixture["expected_error"] == "request_id_mismatch"
             && fixture["sha256"]
                 == "d5028227ba363c38aeb25f5a8816bf069ba13b1c4d68b4e004dcf09d448d2bd4"
+    }));
+    assert!(fixtures.iter().any(|fixture| {
+        fixture["id"] == "CF-001-start-session"
+            && fixture["sha256"]
+                == "4539c3ae399a653f5c847cc588e101fbce23e4ecc769d605ace94fb98b04d463"
     }));
 }
 
@@ -107,5 +116,36 @@ fn cf005_response_fixtures_validate_the_exact_request_id_structurally() {
     assert_eq!(
         validate_v2_response_request_id(&mismatch, "cf-hello-001"),
         Err(V2ResponseError::RequestIdMismatch)
+    );
+}
+
+#[test]
+fn start_session_fixture_preserves_declared_argv_boundaries_and_rejects_unknown_fields() {
+    assert_eq!(
+        format!("{:x}", Sha256::digest(START_SESSION_DECLARED.as_bytes())),
+        "4539c3ae399a653f5c847cc588e101fbce23e4ecc769d605ace94fb98b04d463"
+    );
+    assert!(matches!(
+        parse_v2_request(START_SESSION_DECLARED.as_bytes()),
+        Ok(V2Request::StartSession(request))
+            if request.request_id == "cf-start-001"
+                && request.spec.workload.as_ref().is_some_and(|workload| {
+                    workload
+                        .argv()
+                        .iter()
+                        .map(String::as_str)
+                        .eq(["/usr/local/bin/remuda-fixture", "--mode=echo"])
+                })
+    ));
+    assert_eq!(
+        format!(
+            "{:x}",
+            Sha256::digest(START_SESSION_WORKLOAD_UNKNOWN_FIELD.as_bytes())
+        ),
+        "e297da980f9730d27da01cdb71f865fea2443f0f5167bfbca54a9298c1b54efa"
+    );
+    assert_eq!(
+        parse_v2_request(START_SESSION_WORKLOAD_UNKNOWN_FIELD.as_bytes()),
+        Err(V2WireError::MalformedRequest)
     );
 }

@@ -28,6 +28,19 @@
       "path": "wire/malformed/hello-response-request-id-mismatch.json",
       "expected_error": "request_id_mismatch",
       "sha256": "d5028227ba363c38aeb25f5a8816bf069ba13b1c4d68b4e004dcf09d448d2bd4"
+    },
+    {
+      "id": "CF-001-start-session",
+      "kind": "v2_control_request",
+      "path": "wire/requests/start-session-declared-v2.json",
+      "sha256": "4539c3ae399a653f5c847cc588e101fbce23e4ecc769d605ace94fb98b04d463"
+    },
+    {
+      "id": "CF-004-start-session-workload",
+      "kind": "v2_control_malformed",
+      "path": "wire/malformed/start-session-workload-unknown-field.json",
+      "expected_error": "malformed_request",
+      "sha256": "e297da980f9730d27da01cdb71f865fea2443f0f5167bfbca54a9298c1b54efa"
     }
   ]
 }
