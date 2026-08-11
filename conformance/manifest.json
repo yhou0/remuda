@@ -15,6 +15,19 @@
       "path": "wire/malformed/hello-unknown-field.json",
       "expected_error": "malformed_request",
       "sha256": "cbbd0af65923bf8dc8da42c251d6307bb8c6e341fd46e176648ad25144b1e220"
+    },
+    {
+      "id": "CF-001-response",
+      "kind": "v2_control_response",
+      "path": "wire/responses/hello-ok-v2.json",
+      "sha256": "3a9d89ed858ba25dd92a6ff0b8db3eeafb45cd16c3e024785f47aed1d2ad8097"
+    },
+    {
+      "id": "CF-005",
+      "kind": "v2_control_response_mismatch",
+      "path": "wire/malformed/hello-response-request-id-mismatch.json",
+      "expected_error": "request_id_mismatch",
+      "sha256": "d5028227ba363c38aeb25f5a8816bf069ba13b1c4d68b4e004dcf09d448d2bd4"
     }
   ]
 }

@@ -87,6 +87,38 @@ pub struct HelloRequest {
     pub client_name: String,
 }
 
+/// A strictly validated v2 control response envelope for independent clients.
+#[derive(Clone, Debug, PartialEq)]
+pub struct V2Response {
+    /// Correlation identifier echoed by the daemon.
+    pub request_id: String,
+    /// Whether the operation succeeded.
+    pub ok: bool,
+    /// Operation-specific success data, when `ok` is true.
+    pub body: Option<Value>,
+    /// Structured typed failure, when `ok` is false.
+    pub error: Option<V2ErrorResponse>,
+}
+
+/// A non-secret typed v2 operation failure returned in a response envelope.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct V2ErrorResponse {
+    /// Operation selected by the daemon.
+    pub operation: String,
+    /// Lifecycle phase in which the failure occurred.
+    pub phase: String,
+    /// Stable failure class.
+    pub class: String,
+    /// Whether retry is declared safe by the daemon.
+    pub retryable: bool,
+    /// Bounded causal correlation identifier.
+    pub causation_id: String,
+    /// Stable machine-readable error code.
+    pub code: String,
+    /// Bounded non-secret diagnostic evidence.
+    pub evidence: String,
+}
+
 /// A validated `StartSession` request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StartSessionRequest {
@@ -220,6 +252,19 @@ pub enum V2WireError {
     ResponseEncoding,
 }
 
+/// A typed v2 response validation failure for independent clients.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum V2ResponseError {
+    /// The frame prefix declared an empty or oversized response payload.
+    InvalidFrameLength,
+    /// The response JSON or its closed schema was invalid.
+    MalformedResponse,
+    /// The response does not use the negotiated protocol version.
+    ProtocolIncompatible,
+    /// The response correlation identifier did not match the caller's request.
+    RequestIdMismatch,
+}
+
 impl V2WireError {
     /// Stable machine-readable error identifier.
     #[must_use]
@@ -272,6 +317,20 @@ pub fn parse_v2_request_length(prefix: [u8; 4]) -> Result<usize, V2WireError> {
     }
 }
 
+/// Validates a v2 response frame prefix before allocating a response payload.
+///
+/// # Errors
+///
+/// Returns a typed error for an empty or oversized response frame.
+pub fn parse_v2_response_length(prefix: [u8; 4]) -> Result<usize, V2ResponseError> {
+    let length = u32::from_be_bytes(prefix) as usize;
+    if length == 0 || length > MAX_V2_CONTROL_RESPONSE_BYTES {
+        Err(V2ResponseError::InvalidFrameLength)
+    } else {
+        Ok(length)
+    }
+}
+
 /// Decodes and validates one bounded v2 JSON control request.
 ///
 /// # Errors
@@ -309,6 +368,54 @@ pub fn parse_v2_request(payload: &[u8]) -> Result<V2Request, V2WireError> {
         "ReadWorkspace" => parse_read_workspace_request(request_id, body),
         _ => Err(V2WireError::UnsupportedOperation),
     }
+}
+
+/// Decodes and validates one bounded v2 JSON control response.
+///
+/// # Errors
+///
+/// Returns a typed error for malformed JSON, closed-schema violations, incompatible versions, or
+/// an invalid success/error envelope pairing.
+pub fn parse_v2_response(payload: &[u8]) -> Result<V2Response, V2ResponseError> {
+    let raw: Value =
+        serde_json::from_slice(payload).map_err(|_| V2ResponseError::MalformedResponse)?;
+    if json_depth(&raw) > MAX_V2_JSON_DEPTH {
+        return Err(V2ResponseError::MalformedResponse);
+    }
+    let envelope: ParsedResponseEnvelope =
+        serde_json::from_value(raw).map_err(|_| V2ResponseError::MalformedResponse)?;
+    if envelope.protocol != ProtocolVersion::current() {
+        return Err(V2ResponseError::ProtocolIncompatible);
+    }
+    if !valid_identifier(&envelope.request_id, 128) {
+        return Err(V2ResponseError::MalformedResponse);
+    }
+    let error = envelope.error.map(V2ErrorResponse::try_from).transpose()?;
+    if (envelope.ok && error.is_some())
+        || (!envelope.ok && (envelope.body.is_some() || error.is_none()))
+    {
+        return Err(V2ResponseError::MalformedResponse);
+    }
+    Ok(V2Response {
+        request_id: envelope.request_id,
+        ok: envelope.ok,
+        body: envelope.body,
+        error,
+    })
+}
+
+/// Confirms that a parsed response belongs to one exact caller request.
+///
+/// # Errors
+///
+/// Returns a typed mismatch instead of exposing unstructured response text.
+pub fn validate_v2_response_request_id(
+    response: &V2Response,
+    expected_request_id: &str,
+) -> Result<(), V2ResponseError> {
+    (response.request_id == expected_request_id)
+        .then_some(())
+        .ok_or(V2ResponseError::RequestIdMismatch)
 }
 
 fn parse_doctor_request(request_id: String, body: Value) -> Result<V2Request, V2WireError> {
@@ -948,6 +1055,54 @@ struct RequestEnvelope {
     request_id: String,
     operation: String,
     body: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParsedResponseEnvelope {
+    protocol: ProtocolVersion,
+    request_id: String,
+    ok: bool,
+    body: Option<Value>,
+    #[serde(default)]
+    error: Option<ParsedErrorEnvelope>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParsedErrorEnvelope {
+    operation: String,
+    phase: String,
+    class: String,
+    retryable: bool,
+    causation_id: String,
+    code: String,
+    evidence: String,
+}
+
+impl TryFrom<ParsedErrorEnvelope> for V2ErrorResponse {
+    type Error = V2ResponseError;
+
+    fn try_from(value: ParsedErrorEnvelope) -> Result<Self, Self::Error> {
+        if !valid_identifier(&value.operation, 128)
+            || !valid_identifier(&value.phase, 128)
+            || !valid_identifier(&value.class, 128)
+            || !valid_identifier(&value.causation_id, 128)
+            || !valid_identifier(&value.code, 128)
+            || value.evidence.len() > MAX_V2_EVIDENCE_BYTES
+        {
+            return Err(V2ResponseError::MalformedResponse);
+        }
+        Ok(Self {
+            operation: value.operation,
+            phase: value.phase,
+            class: value.class,
+            retryable: value.retryable,
+            causation_id: value.causation_id,
+            code: value.code,
+            evidence: value.evidence,
+        })
+    }
 }
 
 #[derive(Deserialize)]

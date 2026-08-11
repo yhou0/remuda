@@ -8,7 +8,7 @@ Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementat
 |---|---|---|
 | BASE-01 | implemented | Guest-agent failure uses a 2s phase-specific command bound; three consecutive full workspace runs pass while the dedicated 100ms list-timeout negative remains. |
 | BASE-02 | implemented (L1) | Frozen v1-v5 store fixtures have committed SHA-256 assertions and migrate to v6 as legacy semantics. |
-| BASE-03 | started (L0) | `conformance/` freezes canonical v2 Hello JSON, its exact four-byte frame, and a closed-schema unknown-field negative with SHA-256 pins. More control and attach fixtures remain open. |
+| BASE-03 | started (L0) | `conformance/` freezes canonical v2 Hello request/frame plus positive response, closed-schema unknown-field, and response correlation-mismatch fixtures with SHA-256 pins. More control and attach fixtures remain open. |
 | LD-01 | implemented | ADR 0003 accepts the fixed relay, 4-byte framing, and 65,536-byte payload cap. |
 | LD-02 | implemented (L0) | `LaunchDescriptor` and `RelayDescriptor` validation/redaction tests pass in `remuda-core`. |
 | LD-03 | implemented (L0) | Closed canonical JSON/base64 codec and exact 4-byte frame reader pass unit coverage. |
@@ -24,7 +24,7 @@ Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementat
 | DS-03 | in progress (L1 slice) | v1-v5 decoders migrate to v6 without deriving argv from fingerprints; a declared released-v5 workload fingerprint fails closed, while the frozen, explicitly marked `sessions.v5t` shape migrates only its structured declared launch facts. Pre-rename recovery plus committed-v6 precedence and stale-temp removal pass; broader injected sync-failure fixtures remain open. |
 | DS-04 | in progress (L1 slice) | File and memory stores reject duplicate session/attempt/idempotency identities and immutable-field rewrites; default compatibility-store exact lookups also fail closed on ambiguity, while the daemon routes session/attempt/idempotency lookup through the store boundary. Durable attempt/idempotency index and public bounded lookup remain open. |
 | DS-05 | implemented (L1 slice) | Test-only failures before temporary-file creation, before rename, and after rename prove reopen either retains the old target or selects the committed v6 target; committed-but-error Provisioning/Booting/Stopping/Destroyed records reconcile safely without a second provider lifecycle. Real file-store Provisioning, declared-Booting, Stopping, provider-deleted-before-terminal-save, and committed-Destroyed boundaries reopen and reconcile without duplicate provider work. Operating-system fault and multi-writer matrices remain open. |
-| CF-01 | started (L0) | Public language-neutral manifest pins a canonical Hello request/frame and closed-schema malformed Hello negative; independent Rust artifact tests validate exact hashes, framing, and typed outcomes. The full corpus remains open. |
+| CF-01 | started (L0) | Public language-neutral manifest pins canonical Hello request/frame and response fixtures plus closed-schema and correlation negatives; independent Rust artifact tests validate hashes, framing, typed request parsing, and structural response correlation. The full corpus remains open. |
 
 LD-01/LD-02 do not satisfy the R1 exit gate: no L2 delivery, replay, cleanup, or physical evidence
 exists yet.

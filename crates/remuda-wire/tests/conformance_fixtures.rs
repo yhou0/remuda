@@ -1,4 +1,7 @@
-use remuda_wire::{V2Request, V2WireError, parse_v2_request, parse_v2_request_length};
+use remuda_wire::{
+    V2Request, V2ResponseError, V2WireError, parse_v2_request, parse_v2_request_length,
+    parse_v2_response, validate_v2_response_request_id,
+};
 use sha2::{Digest, Sha256};
 
 const MANIFEST: &str = include_str!("../../../conformance/manifest.json");
@@ -6,6 +9,10 @@ const HELLO: &str = include_str!("../../../conformance/wire/requests/hello-v2.js
 const HELLO_FRAME_HEX: &str = include_str!("../../../conformance/wire/frames/hello-v2.hex");
 const HELLO_UNKNOWN_FIELD: &str =
     include_str!("../../../conformance/wire/malformed/hello-unknown-field.json");
+const HELLO_OK_RESPONSE: &str =
+    include_str!("../../../conformance/wire/responses/hello-ok-v2.json");
+const HELLO_RESPONSE_REQUEST_ID_MISMATCH: &str =
+    include_str!("../../../conformance/wire/malformed/hello-response-request-id-mismatch.json");
 
 fn decode_hex(value: &str) -> Vec<u8> {
     let value = value.trim();
@@ -39,6 +46,12 @@ fn manifest_pins_the_supported_hello_fixture_hashes() {
             && fixture["sha256"]
                 == "cbbd0af65923bf8dc8da42c251d6307bb8c6e341fd46e176648ad25144b1e220"
     }));
+    assert!(fixtures.iter().any(|fixture| {
+        fixture["id"] == "CF-005"
+            && fixture["expected_error"] == "request_id_mismatch"
+            && fixture["sha256"]
+                == "d5028227ba363c38aeb25f5a8816bf069ba13b1c4d68b4e004dcf09d448d2bd4"
+    }));
 }
 
 #[test]
@@ -69,5 +82,30 @@ fn cf004_hello_unknown_field_fixture_has_a_stable_hash_and_typed_rejection() {
     assert_eq!(
         parse_v2_request(HELLO_UNKNOWN_FIELD.as_bytes()),
         Err(V2WireError::MalformedRequest)
+    );
+}
+
+#[test]
+fn cf005_response_fixtures_validate_the_exact_request_id_structurally() {
+    assert_eq!(
+        format!("{:x}", Sha256::digest(HELLO_OK_RESPONSE.as_bytes())),
+        "3a9d89ed858ba25dd92a6ff0b8db3eeafb45cd16c3e024785f47aed1d2ad8097"
+    );
+    let response = parse_v2_response(HELLO_OK_RESPONSE.as_bytes()).expect("valid response");
+    assert!(response.ok);
+    validate_v2_response_request_id(&response, "cf-hello-001").expect("matching request ID");
+
+    assert_eq!(
+        format!(
+            "{:x}",
+            Sha256::digest(HELLO_RESPONSE_REQUEST_ID_MISMATCH.as_bytes())
+        ),
+        "d5028227ba363c38aeb25f5a8816bf069ba13b1c4d68b4e004dcf09d448d2bd4"
+    );
+    let mismatch = parse_v2_response(HELLO_RESPONSE_REQUEST_ID_MISMATCH.as_bytes())
+        .expect("well-formed mismatched response");
+    assert_eq!(
+        validate_v2_response_request_id(&mismatch, "cf-hello-001"),
+        Err(V2ResponseError::RequestIdMismatch)
     );
 }

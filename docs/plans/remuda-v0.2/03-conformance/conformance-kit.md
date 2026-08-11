@@ -36,11 +36,12 @@ neutral.
 ## Current L0 evidence (2026-08-11)
 
 `conformance/manifest.json` pins a canonical v2 Hello request, the exact four-byte length-prefixed
-frame containing that request, and a closed-schema unknown-field negative. The Rust artifact test
-checks manifest references, SHA-256 fixture hashes, frame/payload equality, typed Hello parsing,
-and typed malformed-request rejection. This establishes a public, language-neutral format only;
-it does not yet provide scenario YAML, a driver, response corpus, attach binary fixtures, or an
-independent client result.
+frame containing that request, a successful Hello response, and closed-schema/correlation negatives.
+The Rust artifact test checks manifest references, SHA-256 fixture hashes, frame/payload equality,
+typed Hello parsing, typed malformed-request rejection, and structural response request-ID mismatch.
+The public wire crate also exposes the closed response-envelope parser needed by an independent
+client. This establishes a public, language-neutral format only; it does not yet provide scenario
+YAML, a driver, attach binary fixtures, or an independent client result.
 
 ## Supported scenario corpus
 
