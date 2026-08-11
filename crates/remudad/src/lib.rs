@@ -5,6 +5,7 @@
 mod daemon;
 mod launch_descriptor;
 mod mock;
+mod relay_bootstrap;
 mod server;
 mod store;
 mod tart;

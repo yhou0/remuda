@@ -5,8 +5,8 @@ Status: active implementation plan
 Date: 2026-08-11
 
 Current checkpoint: R1 private launch descriptor. LD-01 (ADR), LD-02 (core validation/redaction),
-and LD-03 (private canonical codec/framing) are implemented at L0; relay delivery and all L2/L3
-proof remain open.
+LD-03 (private canonical codec/framing), and LD-04 (diagnostic redaction) are implemented; the
+LD-05 fake relay boundary has L2 evidence, while Tart composition and L3 proof remain open.
 
 ## Purpose
 

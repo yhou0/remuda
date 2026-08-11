@@ -1,6 +1,7 @@
 # Private launch descriptor plan
 
-Status: active — LD-01 through LD-03 implemented at L0; LD-04 and LD-05 remain planned
+Status: active — LD-01 through LD-04 implemented at L0; LD-05 has fake-relay L2 evidence but
+Tart composition remains planned
 
 ## User guarantee
 
@@ -113,7 +114,9 @@ Schema decisions:
 3. Provider-private encoder/decoder and bounded frame reader. **Implemented at L0:** the daemon
    owns closed canonical JSON conversion, strict base64 bootstrap conversion, 4-byte big-endian
    framing, a 65,536-byte payload cap, and a reader that consumes exactly one prelude.
-4. Fake relay process proving exact prelude consumption and byte separation.
+4. Fake relay process proving exact prelude consumption and byte separation. **Implemented at L2:**
+   an independent Unix-socket relay receives one frame, observes host input half-close, and must
+   return the exact bounded session/attempt acknowledgement before application bytes are exposed.
 5. Tart provider composition and compensation.
 6. Physical image implementation and seeded-secret scan.
 
@@ -132,9 +135,12 @@ separation, argv preservation, Debug/log redaction, permissions, replay, and cle
   fields, nesting, malformed/truncated/oversized frames, split reads, bootstrap base64, and
   preservation of the first application byte after the prelude; see the
   [codec receipt](../../../evaluation-receipts/2026-08-11-r1-launch-descriptor-codec-l0.md).
+- L2 fake relay: `cargo test -p remudad relay_bootstrap` covers descriptor delivery, input
+  half-close, exact acknowledgement, acknowledgment failures, and post-ack application-byte
+  preservation; see the [relay receipt](../../../evaluation-receipts/2026-08-11-r1-relay-bootstrap-l2.md).
 - Not yet claimed: canonical encoding, framed delivery, byte separation, replay, cleanup, or any
-  fake/physical guest proof. The codec itself is implemented, but delivery and all L2/L3 evidence
-  remain LD-04/LD-05 work.
+  physical guest proof. The codec and fake relay boundary are implemented, but actual Tart
+  composition, replay, cleanup, and L3 evidence remain LD-05 work.
 
 ## Acceptance gate
 
