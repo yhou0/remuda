@@ -5,8 +5,12 @@
   rename and before parent-directory sync. The failed caller cannot be treated as proof that the
   old state remains authoritative: reopening reads the newly committed v6 record.
 - Commands/results:
-  - `cargo test -p remudad store::file --no-fail-fast` passed (22 focused tests).
+  - `cargo test -p remudad pre_write_failure_retains --no-fail-fast` passed (1 focused test).
+  - `cargo test -p remudad store::file --no-fail-fast` passed (23 focused tests).
   - `cargo clippy --workspace --all-targets -- -D warnings` passed.
+  - `cargo test --workspace --no-fail-fast` passed (189 tests across 21 suites).
+- Evidence: a failure before temporary-file creation leaves the Accepted record authoritative and
+  leaves no `sessions.v6.tmp`; reopening reads that exact Accepted record.
 - Evidence: an Accepted record is written, its Provisioning replacement hits the injected
   post-rename error, and a fresh `FileSessionStore::open` reads the exact Provisioning record.
 - Evidence: a separate pre-rename fault leaves the Accepted record authoritative, and reopening
@@ -19,6 +23,6 @@
   fresh daemon observes that durable cleanup intent plus provider presence, then destroys it.
 - Evidence: a committed `Destroyed` error occurs after provider deletion; a fresh daemon retains
   the terminal record and does not repeat cleanup.
-- Not covered: pre-write or operating-system file/directory-sync fault injection, daemon
-  non-memory crash injection, multiple writers, relay restart reconciliation, or
+- Not covered: operating-system file/directory-sync fault injection, daemon non-memory crash
+  injection, multiple writers, relay restart reconciliation, or
   physical host crash evidence.
