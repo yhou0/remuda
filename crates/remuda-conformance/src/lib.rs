@@ -100,6 +100,8 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
                 ));
             }
         }
+        "decision_mapping" => validate_decision_mapping(&bytes)
+            .map_err(|error| format!("fixture {} decision mapping: {error}", fixture.id))?,
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
@@ -159,6 +161,55 @@ fn decode_hex(value: &str) -> Option<Vec<u8>> {
     .flatten()
 }
 
+const EXPECTED_DECISION_MAPPING: [(&str, &str, &str); 7] = [
+    ("author_actionable", "surface_correction", "retry_unchanged"),
+    ("capacity_busy", "wait_or_requeue", "fallback_provider"),
+    (
+        "transient_before_side_effects",
+        "bounded_identical_retry",
+        "new_attempt",
+    ),
+    (
+        "uncertain_after_side_effects",
+        "reconcile_exact_attempt",
+        "new_start",
+    ),
+    (
+        "terminal_workload_failure",
+        "record_terminal_outcome",
+        "transparent_replacement",
+    ),
+    ("stopping", "retry_same_cleanup", "release_capacity"),
+    (
+        "provider_loss",
+        "report_terminal_infrastructure",
+        "transparent_replacement",
+    ),
+];
+
+fn validate_decision_mapping(bytes: &[u8]) -> Result<(), &'static str> {
+    let mapping: DecisionMapping = serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    if mapping.schema_version != 1 || mapping.decisions.len() != EXPECTED_DECISION_MAPPING.len() {
+        return Err("unexpected schema or decision count");
+    }
+    if mapping
+        .decisions
+        .iter()
+        .zip(EXPECTED_DECISION_MAPPING)
+        .all(|(actual, expected)| {
+            (
+                actual.class.as_str(),
+                actual.required_action.as_str(),
+                actual.forbidden_action.as_str(),
+            ) == expected
+        })
+    {
+        Ok(())
+    } else {
+        Err("unexpected decision mapping")
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -189,6 +240,21 @@ struct Fixture {
     sha256: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionMapping {
+    schema_version: u16,
+    decisions: Vec<Decision>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    class: String,
+    required_action: String,
+    forbidden_action: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,7 +266,7 @@ mod tests {
             .nth(2)
             .expect("crate lives under workspace crates directory")
             .join("conformance");
-        assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 6 }));
+        assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 7 }));
     }
 
     #[test]

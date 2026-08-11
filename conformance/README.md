@@ -16,4 +16,5 @@ cargo run -p remuda-conformance -- decode-only
 ```
 
 It validates the manifest version, relative fixture confinement, checksums, exact request frames,
-and the declared typed parse/error outcomes. It does not start a daemon in this L0 mode.
+the declared typed parse/error outcomes, and the public typed decision mapping. It does not start
+a daemon in this L0 mode.

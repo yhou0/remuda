@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "decisions": [
+    {"class":"author_actionable","required_action":"surface_correction","forbidden_action":"retry_unchanged"},
+    {"class":"capacity_busy","required_action":"wait_or_requeue","forbidden_action":"fallback_provider"},
+    {"class":"transient_before_side_effects","required_action":"bounded_identical_retry","forbidden_action":"new_attempt"},
+    {"class":"uncertain_after_side_effects","required_action":"reconcile_exact_attempt","forbidden_action":"new_start"},
+    {"class":"terminal_workload_failure","required_action":"record_terminal_outcome","forbidden_action":"transparent_replacement"},
+    {"class":"stopping","required_action":"retry_same_cleanup","forbidden_action":"release_capacity"},
+    {"class":"provider_loss","required_action":"report_terminal_infrastructure","forbidden_action":"transparent_replacement"}
+  ]
+}

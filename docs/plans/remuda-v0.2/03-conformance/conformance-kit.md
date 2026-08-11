@@ -48,6 +48,12 @@ path-confinement, checksum, exact-frame, typed-decode, and mismatch checks. This
 public, language-neutral format only; it does not yet provide scenario YAML, a mock-daemon driver,
 attach binary fixtures, or an independent client result.
 
+`expected/decisions.json` now adds the L0 CF-04 decision contract for seven critical outcomes:
+author correction, capacity busy, transient-before-side-effects, uncertain-after-side-effects,
+terminal workload failure, Stopping, and provider loss. Each entry fixes one required action and
+one forbidden action; the decode-only driver rejects schema, order, or semantic drift. It is a
+decision fixture, not yet a lifecycle scenario result.
+
 ## Supported scenario corpus
 
 | Scenario | Client requirement | Daemon invariant |

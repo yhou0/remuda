@@ -42,6 +42,12 @@
       "path": "wire/malformed/start-session-workload-unknown-field.json",
       "expected_error": "malformed_request",
       "sha256": "e297da980f9730d27da01cdb71f865fea2443f0f5167bfbca54a9298c1b54efa"
+    },
+    {
+      "id": "CF-019-through-CF-024",
+      "kind": "decision_mapping",
+      "path": "expected/decisions.json",
+      "sha256": "610c22a358f0cb752c50a392e68f841445295cb163fe40fd33394bce4053dac0"
     }
   ]
 }
