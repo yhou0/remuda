@@ -319,6 +319,53 @@ pub fn mock_daemon_process_response_loss_scenario(
     daemon.assert_running()
 }
 
+/// Executes the pinned daemon-restart replay against two sequential daemon processes.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when a restarted daemon does not replay the original durable
+/// session or exposes duplicate public session records.
+pub fn mock_daemon_process_restart_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    let daemon_binary = daemon_binary.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/daemon-restart.json"))
+        .map_err(|error| format!("read restart scenario: {error}"))?;
+    validate_restart_scenario(&bytes).map_err(|error| format!("restart scenario: {error}"))?;
+    let scenario: RestartScenario = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("decode restart scenario: {error}"))?;
+    let mut daemon = ProcessDaemon::start(daemon_binary, 2)?;
+    let first = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-restart-first",
+        &scenario.request.attempt_id,
+        &scenario.request.idempotency_key,
+    )?;
+    let first_session_id = response_session_id(&first)
+        .ok_or("restart scenario first StartSession did not return a session ID")?
+        .to_owned();
+    let directory = daemon.take_restart_directory()?;
+    drop(daemon);
+    let mut restarted = ProcessDaemon::start_in_directory(daemon_binary, directory, 2)?;
+    let replay = call_process_daemon_start(
+        restarted.socket_path(),
+        "cf-process-restart-replay",
+        &scenario.request.attempt_id,
+        &scenario.request.idempotency_key,
+    )?;
+    if response_session_id(&replay) != Some(first_session_id.as_str()) {
+        return Err("restart replay did not return the original session ID".into());
+    }
+    let sessions = read_process_daemon_sessions(restarted.socket_path())?;
+    if sessions.matches("OK\tSESSION").count() != 1 || !sessions.contains(&first_session_id) {
+        return Err("restart replay did not retain exactly one original session".into());
+    }
+    restarted.assert_running()
+}
+
 /// Executes every currently daemon-process-backed public mock scenario.
 ///
 /// # Errors
@@ -332,13 +379,15 @@ pub fn mock_daemon_process_scenarios(
     let daemon_binary = daemon_binary.as_ref();
     mock_daemon_process_capacity_scenario(root, daemon_binary)?;
     mock_daemon_process_author_actionable_scenario(root, daemon_binary)?;
-    mock_daemon_process_response_loss_scenario(root, daemon_binary)
+    mock_daemon_process_response_loss_scenario(root, daemon_binary)?;
+    mock_daemon_process_restart_scenario(root, daemon_binary)
 }
 
 struct ProcessDaemon {
     child: Child,
     directory: PathBuf,
     socket: PathBuf,
+    cleanup_directory: bool,
 }
 
 impl ProcessDaemon {
@@ -347,6 +396,14 @@ impl ProcessDaemon {
             PathBuf::from("/tmp").join(format!("rcp-{}-{}", std::process::id(), process_nonce()));
         fs::create_dir(&directory)
             .map_err(|error| format!("create process fixture root: {error}"))?;
+        Self::start_in_directory(daemon_binary, directory, max_sessions)
+    }
+
+    fn start_in_directory(
+        daemon_binary: &Path,
+        directory: PathBuf,
+        max_sessions: usize,
+    ) -> Result<Self, String> {
         let socket = directory.join("remudad.sock");
         let state = directory.join("state");
         let child = Command::new(daemon_binary)
@@ -364,6 +421,7 @@ impl ProcessDaemon {
             child,
             directory,
             socket,
+            cleanup_directory: true,
         };
         daemon.wait_for_socket()?;
         Ok(daemon)
@@ -407,6 +465,23 @@ impl ProcessDaemon {
             })
     }
 
+    fn take_restart_directory(&mut self) -> Result<PathBuf, String> {
+        if self.child.try_wait().ok().flatten().is_none() {
+            self.child
+                .kill()
+                .map_err(|error| format!("terminate daemon for restart: {error}"))?;
+            self.child
+                .wait()
+                .map_err(|error| format!("reap daemon for restart: {error}"))?;
+        }
+        if self.socket.exists() {
+            fs::remove_file(&self.socket)
+                .map_err(|error| format!("remove old daemon socket for restart: {error}"))?;
+        }
+        self.cleanup_directory = false;
+        Ok(self.directory.clone())
+    }
+
     fn stderr(&mut self) -> String {
         let mut output = String::new();
         if let Some(mut stderr) = self.child.stderr.take() {
@@ -422,7 +497,9 @@ impl Drop for ProcessDaemon {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-        let _ = fs::remove_dir_all(&self.directory);
+        if self.cleanup_directory {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
     }
 }
 
@@ -483,6 +560,15 @@ fn send_process_daemon_start_without_response(
         .shutdown(Shutdown::Write)
         .map_err(|error| format!("finish response-loss request: {error}"))?;
     Ok(())
+}
+
+fn response_session_id(response: &remuda_wire::V2Response) -> Option<&str> {
+    response
+        .body
+        .as_ref()
+        .filter(|_| response.ok && response.error.is_none())
+        .and_then(|body| body.get("session_id"))
+        .and_then(serde_json::Value::as_str)
 }
 
 fn read_process_daemon_sessions(socket: &Path) -> Result<String, String> {
@@ -661,6 +747,8 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
             .map_err(|error| format!("fixture {} decision scenario: {error}", fixture.id))?,
         "l1_response_loss_scenario" => validate_response_loss_scenario(&bytes)
             .map_err(|error| format!("fixture {} response-loss scenario: {error}", fixture.id))?,
+        "l1_restart_scenario" => validate_restart_scenario(&bytes)
+            .map_err(|error| format!("fixture {} restart scenario: {error}", fixture.id))?,
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
@@ -812,6 +900,19 @@ fn validate_response_loss_scenario(bytes: &[u8]) -> Result<(), &'static str> {
         .ok_or("unexpected response-loss scenario")
 }
 
+fn validate_restart_scenario(bytes: &[u8]) -> Result<(), &'static str> {
+    let scenario: RestartScenario = serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    (scenario.schema_version == 1
+        && scenario.scenario == "daemon_restart"
+        && scenario.request.operation == "StartSession"
+        && scenario.request.attempt_id == "att-cf-daemon-restart"
+        && scenario.request.idempotency_key == "cf-daemon-restart-001"
+        && scenario.outcome.replay == "same_session"
+        && scenario.outcome.duplicate_session_forbidden)
+        .then_some(())
+        .ok_or("unexpected restart scenario")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -917,6 +1018,22 @@ struct ResponseLossOutcome {
     provider_creates: u8,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestartScenario {
+    schema_version: u16,
+    scenario: String,
+    request: ResponseLossRequest,
+    outcome: RestartOutcome,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestartOutcome {
+    replay: String,
+    duplicate_session_forbidden: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,7 +1047,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 17 })
+            Ok(DecodeOnlyReport { fixture_count: 18 })
         );
     }
 
@@ -968,6 +1085,16 @@ mod tests {
                 br#"{"schema_version":1,"scenario":"start_response_loss","request":{"operation":"StartSession","attempt_id":"att-cf-response-loss","idempotency_key":"cf-response-loss-001"},"outcome":{"replay":"same_session","new_attempt_forbidden":false,"provider_creates":1}}"#,
             ),
             Err("unexpected response-loss scenario")
+        );
+    }
+
+    #[test]
+    fn restart_scenario_rejects_a_duplicate_session_outcome() {
+        assert_eq!(
+            validate_restart_scenario(
+                br#"{"schema_version":1,"scenario":"daemon_restart","request":{"operation":"StartSession","attempt_id":"att-cf-daemon-restart","idempotency_key":"cf-daemon-restart-001"},"outcome":{"replay":"same_session","duplicate_session_forbidden":false}}"#,
+            ),
+            Err("unexpected restart scenario")
         );
     }
 

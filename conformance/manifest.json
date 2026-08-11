@@ -115,6 +115,12 @@
       "kind": "l1_response_loss_scenario",
       "path": "scenarios/start-response-loss.json",
       "sha256": "973c7123f0cfbc3211f100b1d09d775d1bc706e8f2b3b30a7ab8f5b175a4b0d6"
+    },
+    {
+      "id": "CF-010-daemon-restart",
+      "kind": "l1_restart_scenario",
+      "path": "scenarios/daemon-restart.json",
+      "sha256": "40f416353fc08f6db3dfcf3c338aad772f61502dc08b27d7bd6a1c9305e7f3a9"
     }
   ]
 }
