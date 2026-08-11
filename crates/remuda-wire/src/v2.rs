@@ -265,6 +265,19 @@ pub enum V2ResponseError {
     RequestIdMismatch,
 }
 
+impl V2ResponseError {
+    /// Stable machine-readable response validation failure identifier.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidFrameLength => "invalid_response_frame_length",
+            Self::MalformedResponse => "malformed_response",
+            Self::ProtocolIncompatible => "protocol_incompatible",
+            Self::RequestIdMismatch => "request_id_mismatch",
+        }
+    }
+}
+
 impl V2WireError {
     /// Stable machine-readable error identifier.
     #[must_use]

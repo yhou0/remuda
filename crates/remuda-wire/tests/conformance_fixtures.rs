@@ -17,6 +17,8 @@ const DOCTOR_CAPACITY_BUSY_RESPONSE: &str =
     include_str!("../../../conformance/wire/responses/doctor-capacity-busy-v2.json");
 const HELLO_RESPONSE_REQUEST_ID_MISMATCH: &str =
     include_str!("../../../conformance/wire/malformed/hello-response-request-id-mismatch.json");
+const HELLO_RESPONSE_UNKNOWN_FIELD: &str =
+    include_str!("../../../conformance/wire/malformed/hello-response-unknown-field.json");
 const START_SESSION_DECLARED: &str =
     include_str!("../../../conformance/wire/requests/start-session-declared-v2.json");
 const START_SESSION_WORKLOAD_UNKNOWN_FIELD: &str =
@@ -47,6 +49,9 @@ fn manifest_pins_the_supported_hello_fixture_hashes() {
             && fixture["path"] == "wire/requests/hello-v2.json"
             && fixture["sha256"]
                 == "b61a24758d81cd4d63217fabe3cd4af1912fc1b47a09a5b48239a014967464af"
+    }));
+    assert!(fixtures.iter().any(|fixture| {
+        fixture["id"] == "CF-004-response" && fixture["expected_error"] == "malformed_response"
     }));
     assert!(fixtures.iter().any(|fixture| {
         fixture["id"] == "CF-007"
@@ -135,6 +140,18 @@ fn cf005_response_fixtures_validate_the_exact_request_id_structurally() {
     assert_eq!(
         validate_v2_response_request_id(&mismatch, "cf-hello-001"),
         Err(V2ResponseError::RequestIdMismatch)
+    );
+    assert_eq!(
+        V2ResponseError::RequestIdMismatch.code(),
+        "request_id_mismatch"
+    );
+    assert_eq!(
+        parse_v2_response(HELLO_RESPONSE_UNKNOWN_FIELD.as_bytes()),
+        Err(V2ResponseError::MalformedResponse)
+    );
+    assert_eq!(
+        V2ResponseError::MalformedResponse.code(),
+        "malformed_response"
     );
 }
 

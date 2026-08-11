@@ -290,15 +290,29 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
                 .ok_or_else(|| format!("fixture {} has no expected request ID", fixture.id))?;
             let response = parse_v2_response(&bytes)
                 .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
-            if validate_v2_response_request_id(&response, expected_id).is_ok() {
+            let actual = validate_v2_response_request_id(&response, expected_id)
+                .err()
+                .map(remuda_wire::V2ResponseError::code)
+                .ok_or_else(|| format!("fixture {} unexpectedly matched request ID", fixture.id))?;
+            if fixture.expected_error.as_deref() != Some(actual) {
                 return Err(format!(
-                    "fixture {} unexpectedly matched request ID",
+                    "fixture {} has unsupported response error",
                     fixture.id
                 ));
             }
-            if fixture.expected_error.as_deref() != Some("request_id_mismatch") {
+        }
+        "v2_control_response_malformed" => {
+            let expected = fixture
+                .expected_error
+                .as_deref()
+                .ok_or_else(|| format!("fixture {} has no expected error", fixture.id))?;
+            let actual = parse_v2_response(&bytes)
+                .err()
+                .map(remuda_wire::V2ResponseError::code)
+                .ok_or_else(|| format!("fixture {} unexpectedly parsed", fixture.id))?;
+            if actual != expected {
                 return Err(format!(
-                    "fixture {} has unsupported response error",
+                    "fixture {} returned unexpected response error",
                     fixture.id
                 ));
             }
@@ -536,7 +550,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 15 })
+            Ok(DecodeOnlyReport { fixture_count: 16 })
         );
     }
 

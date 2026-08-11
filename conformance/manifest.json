@@ -32,6 +32,13 @@
       "sha256": "d5028227ba363c38aeb25f5a8816bf069ba13b1c4d68b4e004dcf09d448d2bd4"
     },
     {
+      "id": "CF-004-response",
+      "kind": "v2_control_response_malformed",
+      "path": "wire/malformed/hello-response-unknown-field.json",
+      "expected_error": "malformed_response",
+      "sha256": "d73e203f66a77b1a5f104af270d8acbf196eedae6ebe3bdc41fe6a12efb42a62"
+    },
+    {
       "id": "CF-007",
       "kind": "v2_control_operation_error",
       "path": "wire/responses/doctor-capacity-busy-v2.json",
