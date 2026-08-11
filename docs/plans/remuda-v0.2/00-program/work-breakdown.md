@@ -6,7 +6,7 @@ Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementat
 
 | Task | Progress | Evidence / next boundary |
 |---|---|---|
-| BASE-01 | implemented | Guest-agent failure uses a 2s phase-specific command bound; three consecutive full workspace runs pass while the dedicated 100ms list-timeout negative remains. |
+| BASE-01 | implemented | Guest-agent failure uses a 2s phase-specific command bound; three consecutive 224-test workspace runs pass while the dedicated 300ms list-timeout negative proves it does not wait for the fake command's 2s sleep. |
 | BASE-02 | implemented (L1) | Frozen v1-v5 store fixtures have committed SHA-256 assertions and migrate to v6 as legacy semantics. |
 | BASE-03 | started (L0) | `conformance/` freezes canonical v2 Hello and declared-workload StartSession requests, the typed Hello version/limits/capabilities/build-identity response, typed-operation-error responses, closed-schema negatives, and response correlation mismatch with SHA-256 pins. More control and attach fixtures remain open. |
 | LD-01 | implemented | ADR 0003 accepts the fixed relay, 4-byte framing, and 65,536-byte payload cap. |

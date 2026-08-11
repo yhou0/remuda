@@ -978,7 +978,9 @@ fi
 
         let error = provider.list().expect_err("slow Tart list must time out");
 
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // The command itself must not wait for the fake's two-second sleep. Leave scheduler
+        // margin above the configured 300 ms timeout for a loaded workspace test run.
+        assert!(started.elapsed() < Duration::from_millis(1500));
         let ProviderError::Unavailable(evidence) = error else {
             panic!("timeout must be transient infrastructure");
         };

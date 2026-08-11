@@ -8,7 +8,7 @@
   - `cargo run -p remuda-conformance -- mock-daemon-process target/debug/remudad` passed (7
     scenarios).
   - `cargo clippy -p remuda-conformance --all-targets -- -D warnings` passed.
-  - `cargo test --workspace --no-fail-fast` passed (222 tests across 29 suites).
+  - `cargo test --workspace --no-fail-fast` passed (224 tests across 29 suites).
 - Evidence: the direct test reads the created directory's mode and requires `0700`; cleanup removes
   only the exact directory returned by the creator. A second direct test requires the derived
   socket path to stay below Darwin's 104-byte `sockaddr_un` boundary. The running scenario suite
