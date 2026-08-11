@@ -301,6 +301,7 @@ impl TartProvider {
         name: &str,
         id: &SessionId,
         spec: &SessionSpec,
+        attach_token_hash: &remuda_core::AttachTokenHash,
     ) -> Result<bool, ProviderError> {
         let Some(workload) = spec.workload.as_ref() else {
             return Ok(false);
@@ -333,6 +334,7 @@ impl TartProvider {
             expires_at_epoch_ms,
             self.declared_guest_workspace(spec)?,
             workload.clone(),
+            attach_token_hash.clone(),
             spec.bootstrap.clone(),
             RelayDescriptor::v1(),
         )
@@ -425,7 +427,12 @@ impl Provider for TartProvider {
         })
     }
 
-    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
+    fn create(
+        &self,
+        id: &SessionId,
+        spec: &SessionSpec,
+        attach_token_hash: &remuda_core::AttachTokenHash,
+    ) -> Result<CreatedSession, ProviderError> {
         let name = Self::vm_name(id);
         self.execute(&["clone", &spec.image_digest, &name])?;
         let workspace_arg = spec
@@ -455,7 +462,7 @@ impl Provider for TartProvider {
             let _ = self.reap_launch(id);
             return Err(error);
         }
-        let relay_ready = match self.bootstrap_declared_relay(&name, id, spec) {
+        let relay_ready = match self.bootstrap_declared_relay(&name, id, spec, attach_token_hash) {
             Ok(ready) => ready,
             Err(error) => {
                 let _ = self.execute(&["delete", &name]);
@@ -901,7 +908,11 @@ esac
             .expect("valid Tart config");
 
         let error = provider
-            .create(&session_id(), &spec())
+            .create(
+                &session_id(),
+                &spec(),
+                &remuda_core::AttachTokenHash::from_bytes([18; 32]),
+            )
             .expect_err("an immediate Tart run failure must reject the session");
 
         let ProviderError::Unavailable(evidence) = error else {
@@ -960,7 +971,11 @@ esac
         let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
             .expect("valid Tart config");
         provider
-            .create(&session_id(), &spec())
+            .create(
+                &session_id(),
+                &spec(),
+                &remuda_core::AttachTokenHash::from_bytes([18; 32]),
+            )
             .expect("long-running Tart run is retained for cleanup");
         let started = Instant::now();
 
@@ -1109,7 +1124,11 @@ esac
                 .expect("valid declared workload"),
         );
         let created = provider
-            .create(&session_id(), &workload_spec)
+            .create(
+                &session_id(),
+                &workload_spec,
+                &remuda_core::AttachTokenHash::from_bytes([18; 32]),
+            )
             .expect("create physical workload fixture");
         assert!(created.relay_ready);
         let launch = declared_launch(workload_spec.workload.clone().expect("declared workload"));
@@ -1246,7 +1265,11 @@ esac
                 .expect("valid declared workload"),
         );
         provider
-            .create(&session_id(), &workload_spec)
+            .create(
+                &session_id(),
+                &workload_spec,
+                &remuda_core::AttachTokenHash::from_bytes([18; 32]),
+            )
             .expect("create physical workload fixture");
         let launch = declared_launch(workload_spec.workload.clone().expect("declared workload"));
 

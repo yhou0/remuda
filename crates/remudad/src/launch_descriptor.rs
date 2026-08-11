@@ -6,8 +6,8 @@
 #![allow(dead_code)] // LD-03 is intentionally not wired into Tart until the LD-05 delivery slice.
 
 use remuda_core::{
-    AbsoluteGuestPath, AttemptId, BootstrapSecret, LaunchDescriptor, MAX_LAUNCH_DESCRIPTOR_BYTES,
-    RelayDescriptor, SessionId, WorkloadSpec,
+    AbsoluteGuestPath, AttachTokenHash, AttemptId, BootstrapSecret, LaunchDescriptor,
+    MAX_LAUNCH_DESCRIPTOR_BYTES, RelayDescriptor, SessionId, WorkloadSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -158,6 +158,7 @@ struct DescriptorV1 {
     expires_at_epoch_ms: u64,
     guest_workspace: String,
     workload: WorkloadV1,
+    attach_token_hash: String,
     bootstrap: Option<BootstrapV1>,
     relay: RelayV1,
 }
@@ -206,6 +207,7 @@ impl From<&LaunchDescriptor> for DescriptorV1 {
             workload: WorkloadV1 {
                 argv: descriptor.workload().argv().to_vec(),
             },
+            attach_token_hash: hex_encode(descriptor.attach_token_hash().as_bytes()),
             bootstrap,
             relay: RelayV1 {
                 protocol_version: descriptor.relay().protocol_version(),
@@ -242,6 +244,7 @@ impl TryFrom<DescriptorV1> for LaunchDescriptor {
             AbsoluteGuestPath::parse(value.guest_workspace)
                 .map_err(|_| LaunchDescriptorError::Malformed)?,
             WorkloadSpec::new(value.workload.argv).map_err(|_| LaunchDescriptorError::Malformed)?,
+            decode_attach_token_hash(&value.attach_token_hash)?,
             bootstrap,
             RelayDescriptor::new(
                 value.relay.protocol_version,
@@ -251,6 +254,27 @@ impl TryFrom<DescriptorV1> for LaunchDescriptor {
         )
         .map_err(|_| LaunchDescriptorError::Malformed)
     }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(encoded, "{byte:02x}");
+    }
+    encoded
+}
+
+fn decode_attach_token_hash(value: &str) -> Result<AttachTokenHash, LaunchDescriptorError> {
+    if value.len() != 64 {
+        return Err(LaunchDescriptorError::Malformed);
+    }
+    let mut bytes = [0_u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+            .map_err(|_| LaunchDescriptorError::Malformed)?;
+    }
+    Ok(AttachTokenHash::from_bytes(bytes))
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
@@ -343,6 +367,7 @@ mod tests {
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
             WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into(), "--serve".into()])
                 .expect("valid workload"),
+            AttachTokenHash::from_bytes([4; 32]),
             Some(
                 BootstrapSecret::new(
                     "bootstrap-codec-test",
@@ -455,6 +480,7 @@ mod tests {
             30,
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
             WorkloadSpec::new(vec!["x".repeat(4095); 8]).expect("maximum workload"),
+            AttachTokenHash::from_bytes([5; 32]),
             Some(
                 BootstrapSecret::new(
                     "bootstrap-oversized",

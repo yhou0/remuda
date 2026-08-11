@@ -1,6 +1,6 @@
 use crate::{
-    AbsoluteGuestPath, AttemptId, BootstrapMetadata, BootstrapSecret, CapabilitySet, DurableLaunch,
-    SessionId, SessionPhase, SessionSpec,
+    AbsoluteGuestPath, AttachTokenHash, AttemptId, BootstrapMetadata, BootstrapSecret,
+    CapabilitySet, DurableLaunch, SessionId, SessionPhase, SessionSpec,
 };
 use std::os::unix::net::UnixStream;
 
@@ -76,10 +76,18 @@ pub trait Provider: Send + Sync {
     }
     /// Creates one isolated resource for a record already persisted as `Provisioning`.
     ///
+    /// `attach_token_hash` is a non-secret verifier that a provider may deliver only through the
+    /// private guest bootstrap path; it is never the raw attachment bearer.
+    ///
     /// # Errors
     ///
     /// Returns provider-specific creation failures.
-    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError>;
+    fn create(
+        &self,
+        id: &SessionId,
+        spec: &SessionSpec,
+        attach_token_hash: &AttachTokenHash,
+    ) -> Result<CreatedSession, ProviderError>;
     /// Stops guest activity using provider-specific graceful-stop semantics.
     ///
     /// # Errors

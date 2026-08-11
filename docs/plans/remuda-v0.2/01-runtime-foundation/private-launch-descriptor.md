@@ -50,6 +50,7 @@ implementation details, not public workload argv.
   "created_at_epoch_ms": 0,
   "expires_at_epoch_ms": 0,
   "guest_workspace": "/Users/admin/remuda",
+  "attach_token_hash": "sha256 verifier only",
   "workload": {
     "argv": ["/usr/local/bin/remuda-fixture", "--serve"]
   },
@@ -75,6 +76,9 @@ Schema decisions:
 - workload bounds reuse `WorkloadSpec` exactly;
 - `session_id`, `attempt_id`, image digest, workspace, and relay version are non-secret but integrity-
   sensitive;
+- `attach_token_hash` is the fixed 32-byte SHA-256 verifier of the bearer credential, never the
+  bearer itself; a later relay attach frame can present the raw token privately for guest-side
+  verification without putting it in durable state, argv, or ordinary environment;
 - bootstrap bytes remain optional, bounded, expiring, non-debuggable, and non-persistent on the host;
 - no arbitrary environment, shell string, host path, service list, or callback URL is accepted in v1;
 - future optional fields require a descriptor minor-version compatibility rule.
@@ -113,7 +117,8 @@ Schema decisions:
    bounds; private diagnostics redact descriptor, bootstrap, and workload contents.
 3. Provider-private encoder/decoder and bounded frame reader. **Implemented at L0:** the daemon
    owns closed canonical JSON conversion, strict base64 bootstrap conversion, 4-byte big-endian
-   framing, a 65,536-byte payload cap, and a reader that consumes exactly one prelude.
+   framing, a 65,536-byte payload cap, attach-token-verifier encoding, and a reader that consumes
+   exactly one prelude.
 4. Fake relay process proving exact prelude consumption and byte separation. **Implemented at L2:**
    an independent Unix-socket relay receives one frame, observes host input half-close, and must
    return the exact bounded session/attempt acknowledgement before application bytes are exposed.

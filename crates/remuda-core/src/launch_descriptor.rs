@@ -1,5 +1,6 @@
 use crate::{
-    AbsoluteGuestPath, AttemptId, BootstrapSecret, SessionId, ValidationError, WorkloadSpec,
+    AbsoluteGuestPath, AttachTokenHash, AttemptId, BootstrapSecret, SessionId, ValidationError,
+    WorkloadSpec,
 };
 use std::fmt;
 
@@ -71,6 +72,7 @@ pub struct LaunchDescriptor {
     expires_at_epoch_ms: u64,
     guest_workspace: AbsoluteGuestPath,
     workload: WorkloadSpec,
+    attach_token_hash: AttachTokenHash,
     bootstrap: Option<BootstrapSecret>,
     relay: RelayDescriptor,
 }
@@ -92,6 +94,7 @@ impl LaunchDescriptor {
         expires_at_epoch_ms: u64,
         guest_workspace: AbsoluteGuestPath,
         workload: WorkloadSpec,
+        attach_token_hash: AttachTokenHash,
         bootstrap: Option<BootstrapSecret>,
         relay: RelayDescriptor,
     ) -> Result<Self, ValidationError> {
@@ -118,6 +121,7 @@ impl LaunchDescriptor {
             expires_at_epoch_ms,
             guest_workspace,
             workload,
+            attach_token_hash,
             bootstrap,
             relay,
         })
@@ -177,6 +181,12 @@ impl LaunchDescriptor {
         &self.workload
     }
 
+    /// Returns the non-secret verifier accepted by the relay for one private attachment proof.
+    #[must_use]
+    pub const fn attach_token_hash(&self) -> &AttachTokenHash {
+        &self.attach_token_hash
+    }
+
     /// Returns opaque bootstrap data only at the private delivery seam.
     #[must_use]
     pub fn bootstrap(&self) -> Option<&BootstrapSecret> {
@@ -224,6 +234,7 @@ mod tests {
             expires_at_epoch_ms,
             AbsoluteGuestPath::parse("/Users/admin/remuda")?,
             WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into(), "--serve".into()])?,
+            AttachTokenHash::from_bytes([1; 32]),
             Some(BootstrapSecret::new(
                 "bootstrap-descriptor-test",
                 expires_at_epoch_ms,
@@ -248,6 +259,7 @@ mod tests {
         assert_eq!(descriptor.expires_at_epoch_ms(), 20);
         assert_eq!(descriptor.guest_workspace().as_str(), "/Users/admin/remuda");
         assert_eq!(descriptor.workload().argv()[1], "--serve");
+        assert_eq!(descriptor.attach_token_hash().as_bytes(), &[1; 32]);
         assert_eq!(
             descriptor.relay().maximum_frame_bytes(),
             MAX_LAUNCH_DESCRIPTOR_BYTES

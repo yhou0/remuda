@@ -234,7 +234,10 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
         if let Err(error) = self.store.save(record.clone()) {
             return store_failure(causation_id, error);
         }
-        match self.provider.create(&record.id, spec) {
+        match self
+            .provider
+            .create(&record.id, spec, &record.attach_token_hash)
+        {
             Ok(CreatedSession {
                 resource_id,
                 guest_cwd,

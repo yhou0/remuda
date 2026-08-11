@@ -114,7 +114,12 @@ impl Provider for MockProvider {
         remuda_core::AbsoluteGuestPath::parse("/workspace")
             .map_err(|_| ProviderError::InvalidRequest("mock guest workspace is invalid".into()))
     }
-    fn create(&self, id: &SessionId, _spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
+    fn create(
+        &self,
+        id: &SessionId,
+        _spec: &SessionSpec,
+        _attach_token_hash: &remuda_core::AttachTokenHash,
+    ) -> Result<CreatedSession, ProviderError> {
         self.state.create_calls.fetch_add(1, Ordering::Relaxed);
         self.state.sessions.lock().map_err(lock_error)?.insert(
             id.clone(),

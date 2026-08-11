@@ -1,9 +1,10 @@
 use super::*;
 use remuda_core::{
-    AbsoluteGuestPath, AttachToken, AttemptId, BootstrapDelivery, BootstrapDeliveryStatus,
-    BootstrapMetadata, BootstrapSecret, CapabilitySet, CreatedSession, DoctorCheck, FailureClass,
-    Provider, ProviderAttachment, ProviderError, ProviderEvent, ProviderSession, SessionId,
-    SessionPhase, SessionRecord, SessionSpec, WorkloadSpec, WorkspaceRoot,
+    AbsoluteGuestPath, AttachToken, AttachTokenHash, AttemptId, BootstrapDelivery,
+    BootstrapDeliveryStatus, BootstrapMetadata, BootstrapSecret, CapabilitySet, CreatedSession,
+    DoctorCheck, FailureClass, Provider, ProviderAttachment, ProviderError, ProviderEvent,
+    ProviderSession, SessionId, SessionPhase, SessionRecord, SessionSpec, WorkloadSpec,
+    WorkspaceRoot,
 };
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,10 @@ fn spec() -> SessionSpec {
         workload: None,
         bootstrap: None,
     }
+}
+
+fn attach_token_hash() -> AttachTokenHash {
+    AttachToken::from_random_bytes([17; 32]).verifier()
 }
 
 fn bootstrap_spec() -> SessionSpec {
@@ -124,8 +129,13 @@ impl Provider for RelayReadyProvider {
         self.0.declared_guest_workspace(spec)
     }
 
-    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
-        let mut created = self.0.create(id, spec)?;
+    fn create(
+        &self,
+        id: &SessionId,
+        spec: &SessionSpec,
+        attach_token_hash: &AttachTokenHash,
+    ) -> Result<CreatedSession, ProviderError> {
+        let mut created = self.0.create(id, spec, attach_token_hash)?;
         created.relay_ready = true;
         Ok(created)
     }
@@ -313,8 +323,13 @@ impl Provider for WrongAckProvider {
         self.0.doctor()
     }
 
-    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
-        self.0.create(id, spec)
+    fn create(
+        &self,
+        id: &SessionId,
+        spec: &SessionSpec,
+        attach_token_hash: &AttachTokenHash,
+    ) -> Result<CreatedSession, ProviderError> {
+        self.0.create(id, spec, attach_token_hash)
     }
 
     fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {
@@ -387,8 +402,13 @@ impl Provider for BootstrapFailureProvider {
         self.0.doctor()
     }
 
-    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
-        self.0.create(id, spec)
+    fn create(
+        &self,
+        id: &SessionId,
+        spec: &SessionSpec,
+        attach_token_hash: &AttachTokenHash,
+    ) -> Result<CreatedSession, ProviderError> {
+        self.0.create(id, spec, attach_token_hash)
     }
 
     fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {
@@ -487,8 +507,13 @@ impl Provider for WrongBootstrapAcknowledgementProvider {
         self.0.doctor()
     }
 
-    fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
-        self.0.create(id, spec)
+    fn create(
+        &self,
+        id: &SessionId,
+        spec: &SessionSpec,
+        attach_token_hash: &AttachTokenHash,
+    ) -> Result<CreatedSession, ProviderError> {
+        self.0.create(id, spec, attach_token_hash)
     }
 
     fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {
@@ -703,8 +728,9 @@ impl Provider for CreateThenFailProvider {
         &self,
         id: &SessionId,
         requested: &SessionSpec,
+        attach_token_hash: &AttachTokenHash,
     ) -> Result<remuda_core::CreatedSession, remuda_core::ProviderError> {
-        let _ = self.inner.create(id, requested)?;
+        let _ = self.inner.create(id, requested, attach_token_hash)?;
         Err(remuda_core::ProviderError::Unavailable(
             "injected post-create failure".into(),
         ))
@@ -830,7 +856,7 @@ fn reconciliation_compensates_a_provider_resource_left_in_provisioning() {
     let session_id = SessionId::new();
     let requested = spec();
     provider
-        .create(&session_id, &requested)
+        .create(&session_id, &requested, &attach_token_hash())
         .expect("seed created mock resource");
     store
         .insert(SessionRecord {
@@ -874,7 +900,7 @@ fn restart_reconciliation_cleans_up_incomplete_attach_phases_instead_of_strandin
         let session_id = SessionId::new();
         let requested = spec();
         let created = provider
-            .create(&session_id, &requested)
+            .create(&session_id, &requested, &attach_token_hash())
             .expect("seed created mock resource");
         store
             .insert(SessionRecord {
@@ -919,7 +945,7 @@ fn restart_reconciliation_retains_provider_backed_booting_and_running_records() 
         let session_id = SessionId::new();
         let requested = spec();
         let created = provider
-            .create(&session_id, &requested)
+            .create(&session_id, &requested, &attach_token_hash())
             .expect("seed created Mock resource");
         store
             .insert(SessionRecord {
@@ -1070,7 +1096,7 @@ fn stop_compensates_every_capacity_consuming_nonterminal_phase() {
         let requested = spec();
         let created = (phase != SessionPhase::Accepted).then(|| {
             provider
-                .create(&session_id, &requested)
+                .create(&session_id, &requested, &attach_token_hash())
                 .expect("seed Mock resource")
         });
         store

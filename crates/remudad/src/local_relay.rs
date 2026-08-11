@@ -404,6 +404,7 @@ mod tests {
             30,
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
             WorkloadSpec::new(argv).expect("valid workload"),
+            remuda_core::AttachTokenHash::from_bytes([3; 32]),
             None,
             RelayDescriptor::v1(),
         )

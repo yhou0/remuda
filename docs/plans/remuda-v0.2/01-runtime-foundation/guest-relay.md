@@ -54,8 +54,9 @@ identifier encoder; symlinks and pre-existing directories with wrong ownership/m
 ## Attach protocol
 
 Each host attach invokes the fixed relay attach entrypoint and sends one bounded private attach
-frame containing session ID, attempt ID, and a one-use relay capability or proof derived by the
-daemon. The relay returns:
+frame containing session ID, attempt ID, and the session-scoped raw bearer only over the provider-private stream.
+The relay verifies it against the non-secret SHA-256 verifier delivered in the bootstrap descriptor;
+neither the raw bearer nor an equivalent proof is durable. The relay returns:
 
 ```text
 REMUDA_RELAY_ATTACHED v1 <session-id> <attempt-id>\n
@@ -96,7 +97,8 @@ After daemon restart:
 
 - relay runs as a dedicated non-admin guest user when the image permits;
 - per-session paths reject symlinks and ownership/mode mismatch;
-- bootstrap and attach capabilities are redacted and time/attempt scoped;
+- bootstrap and raw attach capabilities are redacted and time/attempt scoped; only the attach
+  verifier enters the private descriptor;
 - workload cannot ask the relay to start arbitrary additional commands;
 - public attach data cannot be parsed as a relay control frame after acknowledgement;
 - resource limits cover frame size, retained output, child count, descriptor count, and shutdown
