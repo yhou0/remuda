@@ -4,6 +4,9 @@ Status: active implementation plan
 
 Date: 2026-08-11
 
+Current checkpoint: R1 private launch descriptor. LD-01 (ADR) and LD-02 (core validation and
+redaction) are implemented at L0; descriptor encoding/delivery and all L2/L3 proof remain open.
+
 ## Purpose
 
 This directory turns the product roadmap into independently executable engineering plans. It is

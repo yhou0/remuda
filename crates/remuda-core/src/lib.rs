@@ -5,6 +5,7 @@
 mod bootstrap;
 mod capability;
 mod error;
+mod launch_descriptor;
 mod provider;
 mod session;
 mod workload;
@@ -16,6 +17,10 @@ pub use bootstrap::{
 };
 pub use capability::{CapabilitySet, Durability, Isolation};
 pub use error::ValidationError;
+pub use launch_descriptor::{
+    LAUNCH_DESCRIPTOR_VERSION_V1, LaunchDescriptor, MAX_LAUNCH_DESCRIPTOR_BYTES,
+    RELAY_PROTOCOL_VERSION_V1, RelayDescriptor,
+};
 pub use provider::{
     BootstrapDelivery, Checkpoint, CreatedSession, DoctorCheck, Provider, ProviderAttachment,
     ProviderError, ProviderEvent, ProviderSession,

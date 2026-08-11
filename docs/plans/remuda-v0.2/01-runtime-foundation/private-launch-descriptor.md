@@ -1,6 +1,6 @@
 # Private launch descriptor plan
 
-Status: planned; DEC-101 recommended
+Status: active — LD-01 and LD-02 implemented at L0; LD-03 through LD-05 remain planned
 
 ## User guarantee
 
@@ -15,7 +15,7 @@ Must never happen:
 - unknown fields, oversized frames, expired bootstrap, or wrong identity start a workload;
 - a descriptor is replayed for another session or retained after terminal cleanup.
 
-## Recommended transport
+## Accepted transport
 
 The Tart provider invokes a fixed trusted image entrypoint:
 
@@ -101,8 +101,11 @@ Schema decisions:
 
 ## Implementation slices
 
-1. ADR and canonical descriptor fixtures.
-2. Core validation types with redacted Debug implementations.
+1. ADR and canonical descriptor fixtures. **Implemented:** [ADR 0003](../../../adr/0003-private-launch-descriptor.md)
+   accepts the transport and the 65,536-byte private payload cap. Canonical fixtures remain LD-03.
+2. Core validation types with redacted Debug implementations. **Implemented at L0:**
+   `LaunchDescriptor`/`RelayDescriptor` reject unsupported version, image, timestamp, and relay
+   bounds; private diagnostics redact descriptor, bootstrap, and workload contents.
 3. Provider-private encoder/decoder and bounded frame reader.
 4. Fake relay process proving exact prelude consumption and byte separation.
 5. Tart provider composition and compensation.
@@ -114,6 +117,13 @@ The load-bearing cases are LD-001 through LD-016 in the
 [test catalog](../06-quality/test-case-catalog.md). At minimum they cover canonical round-trip,
 unknown fields, every bound, truncation, expiry, wrong identity, descriptor/application byte
 separation, argv preservation, Debug/log redaction, permissions, replay, and cleanup.
+
+### Current evidence (2026-08-11)
+
+- L0: `cargo test -p remuda-core` covers descriptor construction/bounds/expiry and diagnostic
+  redaction; see the [current L0 receipt](../../../evaluation-receipts/2026-08-11-r1-launch-descriptor-l0.md).
+- Not yet claimed: canonical encoding, framed delivery, byte separation, replay, cleanup, or any
+  fake/physical guest proof. Those remain LD-03 through LD-05 and L2/L3 evidence.
 
 ## Acceptance gate
 

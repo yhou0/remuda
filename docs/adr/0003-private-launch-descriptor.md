@@ -1,0 +1,62 @@
+# ADR 0003: Deliver launch identity through a private framed descriptor
+
+- Status: accepted for R1 implementation
+- Date: 2026-08-11
+- Decision owners: Remuda runtime maintainers
+
+## Context
+
+A v0.2 workload must prove its session and attempt identity before Remuda exposes application
+bytes. Passing either identifier in the public workload argv, in an ordinary environment variable,
+or through the caller's attach stream would make the identity public, mutable, or ambiguous with
+application input. A provider-local memory map also cannot survive the restart and reconciliation
+work planned for R2/R3.
+
+## Decision
+
+Tart will invoke the fixed, trusted guest entrypoint
+`/usr/local/libexec/remuda-relay bootstrap`. Before any workload stream exists, the provider writes
+exactly one private frame to that entrypoint's initial stdin:
+
+```text
+4-byte unsigned big-endian payload length | canonical JSON launch descriptor v1
+```
+
+The payload limit is exactly 65,536 bytes. The descriptor schema is closed and contains the
+non-secret session/attempt/image/workspace/relay facts, one shell-free `WorkloadSpec`, and an
+optional opaque bootstrap payload. The relay validates the descriptor and its expiry, creates only
+owner-private session state, starts the workload as an argument vector, and returns a bounded
+identity acknowledgement before any application byte is forwarded.
+
+Descriptor and bootstrap values are private implementation data: diagnostics redact them, durable
+state never contains bootstrap bytes, and the descriptor is not a public Remuda wire message.
+Subsequent attachment will target the relay endpoint selected by the guest relay rather than invoke
+the workload again.
+
+## Consequences
+
+The initial R1 implementation provides only the validated domain model and redaction boundary.
+It does not yet encode frames, change Tart's public process invocation, or claim guest/physical
+delivery. LD-03 must supply the closed canonical JSON/framing implementation and its malformed
+input tests; LD-05 must prove provider delivery and compensation.
+
+The fixed 64 KiB cap makes guest reads bounded and leaves the public control-frame limit
+independent. A future descriptor shape requires an explicit compatibility decision rather than an
+ignored JSON field.
+
+## Alternatives rejected
+
+- **Identity in declared workload argv:** exposes provider-private launch facts through a public
+  command line and permits a workload to substitute identity.
+- **Ordinary environment variables:** enlarge the observable process environment and complicate
+  redaction and inheritance.
+- **An owner-only file written before launch:** can be viable only with a guest-agent path that
+  proves permissions, expiry, and cleanup; the stdin descriptor has a smaller initial seam.
+- **A new `tart exec` invocation on every attach:** would start additional workloads and cannot
+  provide reconnect semantics.
+
+## Exit criteria
+
+R1 closes only after LD-001 through LD-016 demonstrate bounded framing, exact byte separation,
+redaction, expiry, replay handling, permission checks, and cleanup at the required fake/physical
+layers.

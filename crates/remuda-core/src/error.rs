@@ -21,6 +21,14 @@ pub enum ValidationError {
     InvalidBootstrapPayload,
     /// A declared workload command was empty, oversized, or contained unsafe control bytes.
     InvalidWorkload,
+    /// The private launch descriptor version is unsupported.
+    InvalidLaunchDescriptorVersion,
+    /// The private launch descriptor image was mutable, empty, or unsafe.
+    InvalidLaunchDescriptorImage,
+    /// The private launch descriptor timestamp window was unusable or already expired.
+    InvalidLaunchDescriptorExpiry,
+    /// The guest relay protocol version or descriptor frame bound was unsupported.
+    InvalidRelayDescriptor,
     /// An idempotency key was empty, too long, or unsafe for durable storage.
     InvalidIdempotencyKey,
     /// A host-workspace relative path was empty, absolute, or contained an unsafe component.
@@ -43,6 +51,16 @@ impl fmt::Display for ValidationError {
             Self::InvalidBootstrapGuestPath => formatter.write_str("invalid bootstrap guest path"),
             Self::InvalidBootstrapPayload => formatter.write_str("invalid bootstrap payload"),
             Self::InvalidWorkload => formatter.write_str("invalid workload command"),
+            Self::InvalidLaunchDescriptorVersion => {
+                formatter.write_str("unsupported private launch descriptor version")
+            }
+            Self::InvalidLaunchDescriptorImage => {
+                formatter.write_str("invalid private launch descriptor image")
+            }
+            Self::InvalidLaunchDescriptorExpiry => {
+                formatter.write_str("invalid private launch descriptor expiry")
+            }
+            Self::InvalidRelayDescriptor => formatter.write_str("invalid guest relay descriptor"),
             Self::InvalidIdempotencyKey => formatter.write_str("invalid idempotency key"),
             Self::InvalidWorkspacePath => formatter.write_str("invalid relative workspace path"),
             Self::InvalidWorkspaceRoot => formatter.write_str("invalid absolute workspace root"),

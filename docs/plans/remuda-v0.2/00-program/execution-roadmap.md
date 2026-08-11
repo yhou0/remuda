@@ -1,6 +1,6 @@
 # Execution roadmap
 
-Status: active sequence
+Status: active sequence — current increment R1 (LD-01/LD-02 complete at L0; R1 remains open)
 
 ## Increment model
 

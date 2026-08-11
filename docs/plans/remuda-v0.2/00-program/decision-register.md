@@ -12,12 +12,12 @@ Status: active
 | DEC-004 | The first Attacca profile is Tart plus host-mounted workspace. | Avoids importing isolated export/retention before core value is proven. | A selected canary requires isolated export. |
 | DEC-005 | Conformance fixtures precede a general SDK. | Keeps the protocol usable across languages without premature maintenance promises. | Two real consumers require the same typed API. |
 | DEC-006 | Rollback changes only new dispatch. | A side-effected attempt cannot safely change daemon/host owner. | Never without an explicit migration protocol. |
+| DEC-101 | A fixed guest `remuda-relay` consumes one 4-byte length-framed private stdin descriptor, capped at 65,536 payload bytes. | Keeps launch identity and bootstrap data out of public argv/environment and gives the guest a bounded, unambiguous prelude. | Only after L2/L3 delivery, cleanup, and redaction evidence shows the boundary is inadequate. |
 
 ## Recommended decisions awaiting implementation proof
 
 | ID | Decision | Alternatives considered | Proof required before acceptance |
 |---|---|---|---|
-| DEC-101 | Use a fixed guest `remuda-relay` launcher and a length-framed private stdin descriptor. | owner-only file written through guest agent; identity in provider argv; ordinary environment | L2 proof of bounds, redaction, early-close handling, and exact descriptor consumption |
 | DEC-102 | Store normalized workload and relay metadata in `sessions.v6`. | fingerprint-only reconstruction; provider-local side database | migration and crash matrix proving one lifecycle SoT |
 | DEC-103 | Use a guest Unix socket as the stable relay endpoint. | new workload per attach; TCP listener; host-only child process | same-process reconnect and guest restart-loss tests |
 | DEC-104 | Use identical StartSession replay as primary response-loss recovery and exact lookup as fallback. | list-all and search; deterministic session ID | concurrent replay and bounded lookup tests |
@@ -27,7 +27,6 @@ Status: active
 
 | ID | Must be resolved before | Question | Decision criteria | Owner |
 |---|---|---|---|---|
-| OPEN-01 | LD-03 | Exact descriptor framing and maximum byte size | bounded decode, simple guest implementation, no ambiguity with workload stream | runtime maintainers |
 | OPEN-02 | LD-05 | Whether descriptor contains bootstrap bytes or an owner-only reference | no persistence/logging, expiry, revoke ordering, physical delivery feasibility | security + runtime |
 | OPEN-03 | GR-02 | Guest relay process supervisor and per-session directory | survives host daemon loss, rejects duplicate launch, cleans terminal state | image/runtime |
 | OPEN-04 | GR-03 | Attach transport from host to guest relay | stable across repeated `tart exec`; bounded acknowledgement; no second workload | Tart provider |

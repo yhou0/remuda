@@ -1,6 +1,17 @@
 # Work breakdown structure
 
-Status: planned backlog
+Status: active backlog — current increment R1; LD-01 and LD-02 have L0 implementation evidence
+
+## Current execution checkpoint (2026-08-11)
+
+| Task | Progress | Evidence / next boundary |
+|---|---|---|
+| LD-01 | implemented | ADR 0003 accepts the fixed relay, 4-byte framing, and 65,536-byte payload cap. |
+| LD-02 | implemented (L0) | `LaunchDescriptor` and `RelayDescriptor` validation/redaction tests pass in `remuda-core`. |
+| LD-03 | planned | Add the closed canonical JSON codec, frame reader, and LD-001..011 fixture coverage. |
+
+LD-01/LD-02 do not satisfy the R1 exit gate: no L2 delivery, replay, cleanup, or physical evidence
+exists yet.
 
 ## Task conventions
 
