@@ -35,7 +35,8 @@ neutral. The L0 `remuda-conformance decode-only` command validates the checked-i
 fixtures without a daemon. Its `mock-daemon` mode executes two admission scenarios through the
 real UDS connection handler in-process; `mock-daemon-process <REMUDAD_BIN>` now separately launches
 the daemon binary for capacity, immutable replay, Start/Stop response-loss replay, daemon
-restart/replay, and binary attach echo/half-close. Attach reconnect remains the next boundary.
+restart/replay, binary attach echo/half-close, and attach reconnect. Guest relay/Tart attach proof
+remains the next boundary.
 
 ## Current L0 evidence (2026-08-11)
 
@@ -49,9 +50,8 @@ The public wire crate also exposes the closed response-envelope parser needed by
 client, and the reference Rust client now consumes that parser for Hello, operation, and attach
 responses. `remuda-conformance decode-only` validates the same public assets with manifest version,
 path-confinement, checksum, exact-frame, typed-decode, and mismatch checks. This establishes a
-public, language-neutral format with two in-process and six daemon-process lifecycle executions;
-it does not yet provide daemon-process attach reconnect, a physical guest relay, or an independent
-client result.
+public, language-neutral format with two in-process and seven daemon-process lifecycle executions;
+it does not yet provide physical guest relay/Tart attach evidence or an independent client result.
 
 `expected/decisions.json` now adds the L0 CF-04 decision contract for seven critical outcomes:
 author correction, capacity busy, transient-before-side-effects, uncertain-after-side-effects,

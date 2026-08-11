@@ -470,6 +470,51 @@ pub fn mock_daemon_process_attach_scenario(
     daemon.assert_running()
 }
 
+/// Executes the pinned attach detach/reconnect scenario against a daemon process.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when the same runtime identity cannot reattach after a clean
+/// half-close or when the public session set forks.
+pub fn mock_daemon_process_attach_reconnect_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/attach-reconnect.json"))
+        .map_err(|error| format!("read attach-reconnect scenario: {error}"))?;
+    validate_attach_reconnect_scenario(&bytes)
+        .map_err(|error| format!("attach-reconnect scenario: {error}"))?;
+    let mut daemon = ProcessDaemon::start(daemon_binary.as_ref(), 2)?;
+    let started = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-attach-reconnect-start",
+        "att-cf-attach-reconnect",
+        "cf-attach-reconnect-001",
+    )?;
+    let session_id = response_session_id(&started)
+        .ok_or("attach-reconnect StartSession did not return a session ID")?
+        .to_owned();
+    let attempt_id = response_field(&started, "attempt_id")
+        .ok_or("attach-reconnect StartSession did not return an attempt ID")?
+        .to_owned();
+    let token = response_field(&started, "attach_token")
+        .ok_or("attach-reconnect StartSession did not return an attach token")?
+        .to_owned();
+    let first =
+        connect_process_daemon_attach(daemon.socket_path(), &session_id, &attempt_id, &token)?;
+    finish_attach_half_close(first)?;
+    let reattached =
+        connect_process_daemon_attach(daemon.socket_path(), &session_id, &attempt_id, &token)?;
+    finish_attach_half_close(reattached)?;
+    let sessions = read_process_daemon_sessions(daemon.socket_path())?;
+    if sessions.matches("OK\tSESSION").count() != 1 || !sessions.contains(&session_id) {
+        return Err("attach-reconnect scenario did not retain one original session".into());
+    }
+    daemon.assert_running()
+}
+
 /// Executes every currently daemon-process-backed public mock scenario.
 ///
 /// # Errors
@@ -486,7 +531,8 @@ pub fn mock_daemon_process_scenarios(
     mock_daemon_process_response_loss_scenario(root, daemon_binary)?;
     mock_daemon_process_restart_scenario(root, daemon_binary)?;
     mock_daemon_process_stop_loss_scenario(root, daemon_binary)?;
-    mock_daemon_process_attach_scenario(root, daemon_binary)
+    mock_daemon_process_attach_scenario(root, daemon_binary)?;
+    mock_daemon_process_attach_reconnect_scenario(root, daemon_binary)
 }
 
 struct ProcessDaemon {
@@ -784,6 +830,20 @@ fn read_attach_frame(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
+fn finish_attach_half_close(mut stream: UnixStream) -> Result<(), String> {
+    write_attach_frame(&mut stream, &[])?;
+    if !read_attach_frame(&mut stream)?.is_empty() {
+        return Err("attach half-close did not return a zero frame".into());
+    }
+    let mut eof = [0_u8; 1];
+    (stream
+        .read(&mut eof)
+        .map_err(|error| format!("read attach half-close EOF: {error}"))?
+        == 0)
+        .then_some(())
+        .ok_or_else(|| "attach half-close stream did not close".to_owned())
+}
+
 fn response_session_id(response: &remuda_wire::V2Response) -> Option<&str> {
     response_field(response, "session_id")
 }
@@ -964,6 +1024,11 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
             .map_err(|error| format!("fixture {} stop-loss scenario: {error}", fixture.id))?,
         "l1_attach_scenario" => validate_attach_scenario(&bytes)
             .map_err(|error| format!("fixture {} attach scenario: {error}", fixture.id))?,
+        "l1_attach_reconnect_scenario" => {
+            validate_attach_reconnect_scenario(&bytes).map_err(|error| {
+                format!("fixture {} attach-reconnect scenario: {error}", fixture.id)
+            })?;
+        }
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
@@ -1165,6 +1230,18 @@ fn validate_attach_scenario(bytes: &[u8]) -> Result<(), &'static str> {
         .ok_or("unexpected attach scenario")
 }
 
+fn validate_attach_reconnect_scenario(bytes: &[u8]) -> Result<(), &'static str> {
+    let scenario: AttachReconnectScenario =
+        serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    (scenario.schema_version == 1
+        && scenario.scenario == "attach_reconnect"
+        && scenario.request.operation == "AttachSession"
+        && scenario.outcome.reconnect == "same_session"
+        && scenario.outcome.half_close == "zero_frame")
+        .then_some(())
+        .ok_or("unexpected attach-reconnect scenario")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -1331,6 +1408,22 @@ struct AttachScenarioOutcome {
     half_close: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachReconnectScenario {
+    schema_version: u16,
+    scenario: String,
+    request: StopLossRequest,
+    outcome: AttachReconnectOutcome,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachReconnectOutcome {
+    reconnect: String,
+    half_close: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1344,7 +1437,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 20 })
+            Ok(DecodeOnlyReport { fixture_count: 21 })
         );
     }
 
@@ -1412,6 +1505,16 @@ mod tests {
                 br#"{"schema_version":1,"scenario":"attach_echo","request":{"operation":"AttachSession","payload_hex":"62696e617279006563686fff"},"outcome":{"echo":"text_normalized","half_close":"zero_frame"}}"#,
             ),
             Err("unexpected attach scenario")
+        );
+    }
+
+    #[test]
+    fn attach_reconnect_scenario_rejects_an_open_ended_half_close() {
+        assert_eq!(
+            validate_attach_reconnect_scenario(
+                br#"{"schema_version":1,"scenario":"attach_reconnect","request":{"operation":"AttachSession"},"outcome":{"reconnect":"same_session","half_close":"open_ended"}}"#,
+            ),
+            Err("unexpected attach-reconnect scenario")
         );
     }
 
