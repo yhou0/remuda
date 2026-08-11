@@ -1,0 +1,1 @@
+{"protocol":{"major":2,"minor":0},"request_id":"cf-doctor-capacity-001","ok":false,"body":null,"error":{"operation":"Doctor","phase":"admission","class":"capacity_busy","retryable":false,"causation_id":"wire","code":"capacity_busy","evidence":"fixture capacity is exhausted"}}

@@ -80,6 +80,26 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
             parse_v2_response(&bytes)
                 .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
         }
+        "v2_control_operation_error" => {
+            let response = parse_v2_response(&bytes)
+                .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
+            let error = response
+                .error
+                .as_ref()
+                .filter(|_| !response.ok && response.body.is_none())
+                .ok_or_else(|| format!("fixture {} lacks an operation error", fixture.id))?;
+            if fixture.expected_operation.as_deref() != Some(error.operation.as_str())
+                || fixture.expected_phase.as_deref() != Some(error.phase.as_str())
+                || fixture.expected_class.as_deref() != Some(error.class.as_str())
+                || fixture.expected_retryable != Some(error.retryable)
+                || fixture.expected_code.as_deref() != Some(error.code.as_str())
+            {
+                return Err(format!(
+                    "fixture {} returned unexpected operation error",
+                    fixture.id
+                ));
+            }
+        }
         "v2_control_response_mismatch" => {
             let expected_id = fixture
                 .expected_request_id
@@ -237,6 +257,16 @@ struct Fixture {
     expected_error: Option<String>,
     #[serde(default)]
     expected_request_id: Option<String>,
+    #[serde(default)]
+    expected_operation: Option<String>,
+    #[serde(default)]
+    expected_phase: Option<String>,
+    #[serde(default)]
+    expected_class: Option<String>,
+    #[serde(default)]
+    expected_retryable: Option<bool>,
+    #[serde(default)]
+    expected_code: Option<String>,
     sha256: String,
 }
 
@@ -266,7 +296,7 @@ mod tests {
             .nth(2)
             .expect("crate lives under workspace crates directory")
             .join("conformance");
-        assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 7 }));
+        assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 8 }));
     }
 
     #[test]

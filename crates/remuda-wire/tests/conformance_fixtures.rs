@@ -11,6 +11,8 @@ const HELLO_UNKNOWN_FIELD: &str =
     include_str!("../../../conformance/wire/malformed/hello-unknown-field.json");
 const HELLO_OK_RESPONSE: &str =
     include_str!("../../../conformance/wire/responses/hello-ok-v2.json");
+const DOCTOR_CAPACITY_BUSY_RESPONSE: &str =
+    include_str!("../../../conformance/wire/responses/doctor-capacity-busy-v2.json");
 const HELLO_RESPONSE_REQUEST_ID_MISMATCH: &str =
     include_str!("../../../conformance/wire/malformed/hello-response-request-id-mismatch.json");
 const START_SESSION_DECLARED: &str =
@@ -43,6 +45,12 @@ fn manifest_pins_the_supported_hello_fixture_hashes() {
             && fixture["path"] == "wire/requests/hello-v2.json"
             && fixture["sha256"]
                 == "b61a24758d81cd4d63217fabe3cd4af1912fc1b47a09a5b48239a014967464af"
+    }));
+    assert!(fixtures.iter().any(|fixture| {
+        fixture["id"] == "CF-007"
+            && fixture["kind"] == "v2_control_operation_error"
+            && fixture["expected_operation"] == "Doctor"
+            && fixture["expected_class"] == "capacity_busy"
     }));
     assert!(fixtures.iter().any(|fixture| {
         fixture["id"] == "CF-004"
@@ -117,6 +125,27 @@ fn cf005_response_fixtures_validate_the_exact_request_id_structurally() {
         validate_v2_response_request_id(&mismatch, "cf-hello-001"),
         Err(V2ResponseError::RequestIdMismatch)
     );
+}
+
+#[test]
+fn cf007_operation_error_fixture_is_typed_without_relying_on_evidence_prose() {
+    assert_eq!(
+        format!(
+            "{:x}",
+            Sha256::digest(DOCTOR_CAPACITY_BUSY_RESPONSE.as_bytes())
+        ),
+        "c41acc9483361f869292d39e903aa953a86301bcf02abfba67b5125c2d691dbb"
+    );
+    let response = parse_v2_response(DOCTOR_CAPACITY_BUSY_RESPONSE.as_bytes())
+        .expect("typed operation error response");
+    let error = response.error.expect("error envelope is present");
+    assert!(!response.ok);
+    assert!(response.body.is_none());
+    assert_eq!(error.operation, "Doctor");
+    assert_eq!(error.phase, "admission");
+    assert_eq!(error.class, "capacity_busy");
+    assert!(!error.retryable);
+    assert_eq!(error.code, "capacity_busy");
 }
 
 #[test]
