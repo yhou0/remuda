@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"stop_response_loss","request":{"operation":"StopSession"},"outcome":{"replay":"destroyed","duplicate_cleanup_forbidden":true}}

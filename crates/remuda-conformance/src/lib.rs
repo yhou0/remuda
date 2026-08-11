@@ -366,6 +366,57 @@ pub fn mock_daemon_process_restart_scenario(
     restarted.assert_running()
 }
 
+/// Executes the pinned `StopSession` response-loss replay against a daemon process.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when replaying a Stop after abandoning its first response does not
+/// return the same terminal record without creating a duplicate public session.
+pub fn mock_daemon_process_stop_loss_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/stop-response-loss.json"))
+        .map_err(|error| format!("read stop-loss scenario: {error}"))?;
+    validate_stop_loss_scenario(&bytes).map_err(|error| format!("stop-loss scenario: {error}"))?;
+    let mut daemon = ProcessDaemon::start(daemon_binary.as_ref(), 2)?;
+    let started = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-stop-loss-start",
+        "att-cf-stop-loss",
+        "cf-stop-loss-001",
+    )?;
+    let session_id = response_session_id(&started)
+        .ok_or("stop-loss StartSession did not return a session ID")?
+        .to_owned();
+    send_process_daemon_stop_without_response(
+        daemon.socket_path(),
+        "cf-process-stop-loss-first",
+        &session_id,
+    )?;
+    let replay = call_process_daemon_stop(
+        daemon.socket_path(),
+        "cf-process-stop-loss-replay",
+        &session_id,
+    )?;
+    let phase = replay
+        .body
+        .as_ref()
+        .filter(|_| replay.ok && replay.error.is_none())
+        .and_then(|body| body.get("phase"))
+        .and_then(serde_json::Value::as_str);
+    if phase != Some("destroyed") {
+        return Err("stop-loss replay did not return destroyed phase".into());
+    }
+    let sessions = read_process_daemon_sessions(daemon.socket_path())?;
+    if sessions.matches("OK\tSESSION").count() != 1 || !sessions.contains(&session_id) {
+        return Err("stop-loss replay did not retain the one terminal session record".into());
+    }
+    daemon.assert_running()
+}
+
 /// Executes every currently daemon-process-backed public mock scenario.
 ///
 /// # Errors
@@ -380,7 +431,8 @@ pub fn mock_daemon_process_scenarios(
     mock_daemon_process_capacity_scenario(root, daemon_binary)?;
     mock_daemon_process_author_actionable_scenario(root, daemon_binary)?;
     mock_daemon_process_response_loss_scenario(root, daemon_binary)?;
-    mock_daemon_process_restart_scenario(root, daemon_binary)
+    mock_daemon_process_restart_scenario(root, daemon_binary)?;
+    mock_daemon_process_stop_loss_scenario(root, daemon_binary)
 }
 
 struct ProcessDaemon {
@@ -562,6 +614,63 @@ fn send_process_daemon_start_without_response(
     Ok(())
 }
 
+fn call_process_daemon_stop(
+    socket: &Path,
+    request_id: &str,
+    session_id: &str,
+) -> Result<remuda_wire::V2Response, String> {
+    let mut client = UnixStream::connect(socket)
+        .map_err(|error| format!("connect process daemon StopSession: {error}"))?;
+    write_control_frame(
+        &mut client,
+        r#"{"protocol":{"major":2,"minor":0},"request_id":"cf-process-stop-hello","operation":"Hello","body":{"client_name":"remuda-conformance","supported_versions":[{"major":2,"minor":0}]}}"#,
+    )?;
+    let hello = read_control_frame(&mut client)?;
+    if !parse_v2_response(&hello)
+        .map_err(|_| "StopSession Hello response was invalid")?
+        .ok
+    {
+        return Err("StopSession Hello negotiation failed".into());
+    }
+    let request = format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"{request_id}","operation":"StopSession","body":{{"session_id":"{session_id}"}}}}"#
+    );
+    write_control_frame(&mut client, &request)?;
+    client
+        .shutdown(Shutdown::Write)
+        .map_err(|error| format!("finish StopSession request: {error}"))?;
+    let response = read_control_frame(&mut client)?;
+    parse_v2_response(&response).map_err(|_| "StopSession process response was invalid".into())
+}
+
+fn send_process_daemon_stop_without_response(
+    socket: &Path,
+    request_id: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    let mut client = UnixStream::connect(socket)
+        .map_err(|error| format!("connect process daemon stop-loss request: {error}"))?;
+    write_control_frame(
+        &mut client,
+        r#"{"protocol":{"major":2,"minor":0},"request_id":"cf-process-stop-loss-hello","operation":"Hello","body":{"client_name":"remuda-conformance","supported_versions":[{"major":2,"minor":0}]}}"#,
+    )?;
+    let hello = read_control_frame(&mut client)?;
+    if !parse_v2_response(&hello)
+        .map_err(|_| "stop-loss Hello response was invalid")?
+        .ok
+    {
+        return Err("stop-loss Hello negotiation failed".into());
+    }
+    let request = format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"{request_id}","operation":"StopSession","body":{{"session_id":"{session_id}"}}}}"#
+    );
+    write_control_frame(&mut client, &request)?;
+    client
+        .shutdown(Shutdown::Write)
+        .map_err(|error| format!("finish stop-loss request: {error}"))?;
+    Ok(())
+}
+
 fn response_session_id(response: &remuda_wire::V2Response) -> Option<&str> {
     response
         .body
@@ -725,22 +834,7 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
                 ));
             }
         }
-        "v2_control_response_malformed" => {
-            let expected = fixture
-                .expected_error
-                .as_deref()
-                .ok_or_else(|| format!("fixture {} has no expected error", fixture.id))?;
-            let actual = parse_v2_response(&bytes)
-                .err()
-                .map(remuda_wire::V2ResponseError::code)
-                .ok_or_else(|| format!("fixture {} unexpectedly parsed", fixture.id))?;
-            if actual != expected {
-                return Err(format!(
-                    "fixture {} returned unexpected response error",
-                    fixture.id
-                ));
-            }
-        }
+        "v2_control_response_malformed" => validate_malformed_response_fixture(fixture, &bytes)?,
         "decision_mapping" => validate_decision_mapping(&bytes)
             .map_err(|error| format!("fixture {} decision mapping: {error}", fixture.id))?,
         "l0_decision_scenario" => validate_decision_scenario(&bytes)
@@ -749,9 +843,25 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
             .map_err(|error| format!("fixture {} response-loss scenario: {error}", fixture.id))?,
         "l1_restart_scenario" => validate_restart_scenario(&bytes)
             .map_err(|error| format!("fixture {} restart scenario: {error}", fixture.id))?,
+        "l1_stop_loss_scenario" => validate_stop_loss_scenario(&bytes)
+            .map_err(|error| format!("fixture {} stop-loss scenario: {error}", fixture.id))?,
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
+}
+
+fn validate_malformed_response_fixture(fixture: &Fixture, bytes: &[u8]) -> Result<(), String> {
+    let expected = fixture
+        .expected_error
+        .as_deref()
+        .ok_or_else(|| format!("fixture {} has no expected error", fixture.id))?;
+    let actual = parse_v2_response(bytes)
+        .err()
+        .map(remuda_wire::V2ResponseError::code)
+        .ok_or_else(|| format!("fixture {} unexpectedly parsed", fixture.id))?;
+    (actual == expected)
+        .then_some(())
+        .ok_or_else(|| format!("fixture {} returned unexpected response error", fixture.id))
 }
 
 fn validate_matching_frame(root: &Path, fixture: &Fixture, bytes: &[u8]) -> Result<(), String> {
@@ -913,6 +1023,17 @@ fn validate_restart_scenario(bytes: &[u8]) -> Result<(), &'static str> {
         .ok_or("unexpected restart scenario")
 }
 
+fn validate_stop_loss_scenario(bytes: &[u8]) -> Result<(), &'static str> {
+    let scenario: StopLossScenario = serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    (scenario.schema_version == 1
+        && scenario.scenario == "stop_response_loss"
+        && scenario.request.operation == "StopSession"
+        && scenario.outcome.replay == "destroyed"
+        && scenario.outcome.duplicate_cleanup_forbidden)
+        .then_some(())
+        .ok_or("unexpected stop-loss scenario")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -1034,6 +1155,28 @@ struct RestartOutcome {
     duplicate_session_forbidden: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopLossScenario {
+    schema_version: u16,
+    scenario: String,
+    request: StopLossRequest,
+    outcome: StopLossOutcome,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopLossRequest {
+    operation: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopLossOutcome {
+    replay: String,
+    duplicate_cleanup_forbidden: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1047,7 +1190,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 18 })
+            Ok(DecodeOnlyReport { fixture_count: 19 })
         );
     }
 
@@ -1095,6 +1238,16 @@ mod tests {
                 br#"{"schema_version":1,"scenario":"daemon_restart","request":{"operation":"StartSession","attempt_id":"att-cf-daemon-restart","idempotency_key":"cf-daemon-restart-001"},"outcome":{"replay":"same_session","duplicate_session_forbidden":false}}"#,
             ),
             Err("unexpected restart scenario")
+        );
+    }
+
+    #[test]
+    fn stop_loss_scenario_rejects_a_duplicate_cleanup_outcome() {
+        assert_eq!(
+            validate_stop_loss_scenario(
+                br#"{"schema_version":1,"scenario":"stop_response_loss","request":{"operation":"StopSession"},"outcome":{"replay":"destroyed","duplicate_cleanup_forbidden":false}}"#,
+            ),
+            Err("unexpected stop-loss scenario")
         );
     }
 

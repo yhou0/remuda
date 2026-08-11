@@ -121,6 +121,12 @@
       "kind": "l1_restart_scenario",
       "path": "scenarios/daemon-restart.json",
       "sha256": "40f416353fc08f6db3dfcf3c338aad772f61502dc08b27d7bd6a1c9305e7f3a9"
+    },
+    {
+      "id": "CF-022-stop-response-loss",
+      "kind": "l1_stop_loss_scenario",
+      "path": "scenarios/stop-response-loss.json",
+      "sha256": "2faf9d18059c9b2c3a814adc350168527324b04155d06cb5831c9a345f2bddd1"
     }
   ]
 }
