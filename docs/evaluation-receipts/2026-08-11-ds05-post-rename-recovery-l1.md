@@ -11,6 +11,8 @@
   post-rename error, and a fresh `FileSessionStore::open` reads the exact Provisioning record.
 - Evidence: a separate pre-rename fault leaves the Accepted record authoritative, and reopening
   removes the incomplete temporary rather than accepting the Provisioning replacement.
+- Evidence: a daemon/store double commits `Provisioning` then returns an error; no provider create
+  occurs, and a fresh daemon reconciles the resource-absent record to `Failed`.
 - Not covered: pre-write or operating-system file/directory-sync fault injection, daemon
-  compensation after uncertain persistence, multiple writers, relay restart reconciliation, or
+  compensation after uncertain Booting/Stopping/Destroyed persistence, multiple writers, relay restart reconciliation, or
   physical host crash evidence.

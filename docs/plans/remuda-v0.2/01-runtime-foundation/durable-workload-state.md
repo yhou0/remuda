@@ -119,7 +119,8 @@ that phase. A provider or guest observation never overwrites immutable workload 
 5. crash injection at every save edge. **Started at L1:** a test-only pre-rename failure proves
    reopening retains the old committed target and discards its temporary, while a post-rename/
    parent-sync failure proves reopening adopts the committed v6 target even when the save caller
-   received an error. Pre-write and daemon compensation/restart matrices remain open.
+   received an error. A daemon-level post-commit `Provisioning` error creates no provider resource
+   and reconciles to `Failed` after restart. Pre-write and remaining compensation matrices remain open.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
    **Implemented at L1 for Tart attachment:** the daemon passes the durable launch to the provider,
    which validates the durable workspace before invoking Tart. Declared attach now uses only the
@@ -141,7 +142,7 @@ to `/bin/cat`.
   rejected without parsing its argv. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, stale-temporary removal on restart, and recovery from a simulated
   pre- or post-rename persistence failure.
-- L1: `cargo test --workspace` passes 180 tests across 21 suites after the store migration,
+- L1: `cargo test --workspace` passes 181 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
@@ -152,6 +153,8 @@ to `/bin/cat`.
   side effects; stop, attach, and workspace authority operations ask it for the exact session ID.
   Compatibility test stores retain correct default implementations; a durable idempotency/attempt
   index is not claimed.
+- L1: a store that commits the `Provisioning` record but reports failure causes no provider create;
+  after daemon restart, reconciliation marks the resource-absent record `Failed` and frees capacity.
 - L1: a declared workload is accepted only after its provider supplies an immutable guest
   workspace contract. Exact argv, descriptor/relay versions, relay identity, and `not_started`
   state are durable before `Provider::create`; an unsupported provider creates nothing.
@@ -161,7 +164,8 @@ to `/bin/cat`.
 - L2 fake Tart: the fixed relay bootstrap sends the private descriptor after guest-agent readiness;
   exact acknowledgement advances durable launch status from `starting` to `ready`.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
-  workload fixture, pre-write injection, daemon compensation after uncertain persistence,
+  workload fixture, pre-write injection, daemon compensation after uncertain Booting/Stopping/
+  Destroyed persistence,
   relay-ready persistence, full daemon
   restart reconciliation, or relay-based single-workload attach/reconnect.
 

@@ -730,6 +730,74 @@ fn booting_persistence_failure_compensates_the_created_provider_resource() {
 }
 
 #[derive(Clone)]
+struct CommitThenFailProvisioningStore {
+    inner: MemoryStore,
+    fail_provisioning_once: Arc<AtomicBool>,
+}
+
+impl Default for CommitThenFailProvisioningStore {
+    fn default() -> Self {
+        Self {
+            inner: MemoryStore::default(),
+            fail_provisioning_once: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl SessionStore for CommitThenFailProvisioningStore {
+    fn all(&self) -> Result<Vec<remuda_core::SessionRecord>, StoreError> {
+        self.inner.all()
+    }
+
+    fn insert(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.inner.insert(record)
+    }
+
+    fn save(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        if record.phase == SessionPhase::Provisioning
+            && self.fail_provisioning_once.swap(false, Ordering::SeqCst)
+        {
+            self.inner.save(record)?;
+            return Err(StoreError(
+                "injected post-commit failure while persisting Provisioning".into(),
+            ));
+        }
+        self.inner.save(record)
+    }
+}
+
+#[test]
+fn restart_reconciles_a_post_commit_provisioning_error_without_creating_a_provider_resource() {
+    let provider = MockProvider::default();
+    let store = CommitThenFailProvisioningStore::default();
+    let first = Daemon::new(provider.clone(), store.clone(), 1);
+
+    let result = first.request(&spec(), "post-commit-provisioning");
+
+    assert_eq!(result.failure, Some(FailureClass::TransientInfrastructure));
+    assert_eq!(provider.create_calls(), 0);
+    let provisioned = store
+        .all()
+        .expect("read uncertain durable write")
+        .into_iter()
+        .next()
+        .expect("provisioning write committed before error");
+    assert_eq!(provisioned.phase, SessionPhase::Provisioning);
+
+    let restarted = Daemon::new(provider.clone(), store.clone(), 1);
+    assert_eq!(
+        restarted.reconcile().expect("reconcile uncertain record"),
+        vec![provisioned.id.clone()]
+    );
+    assert_eq!(provider.create_calls(), 0);
+    assert!(provider.list().expect("no provider resources").is_empty());
+    assert_eq!(
+        store.all().expect("read reconciled record")[0].phase,
+        SessionPhase::Failed
+    );
+}
+
+#[derive(Clone)]
 struct CreateThenFailProvider {
     inner: MockProvider,
 }
