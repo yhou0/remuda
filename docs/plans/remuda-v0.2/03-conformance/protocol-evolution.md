@@ -1,6 +1,7 @@
 # Protocol evolution plan
 
-Status: planned compatibility policy
+Status: started — v2.0 closed Hello identity and public corpus baseline are implemented; future
+minor/capability evolution remains planned
 
 ## Goals
 
@@ -13,12 +14,27 @@ Status: planned compatibility policy
 
 | Addition | Purpose | Compatibility rule |
 |---|---|---|
-| Hello build artifact digest | bind runtime to deployed binary | optional response field only after minor negotiation |
+| Hello build artifact digest | bind runtime to deployed binary | required in the current closed v2.0 Hello success body; future shape changes require minor negotiation |
 | Hello capability IDs | feature-level compatibility | consumer requests required set; missing set rejects before work |
 | exact InspectSessions filter | bounded recovery by attempt/idempotency/session | optional closed filter object; unfiltered legacy form remains bounded |
 | pagination cursor | prevent response-limit failure during recovery | opaque cursor, stable only for declared snapshot semantics |
 | workload/relay summary in inspect | prove immutable launch and current relay observation | no secret/argv echo unless explicitly safe and bounded |
 | terminal cleanup evidence | let consumer order external cleanup | bounded structured flags, not log text |
+
+## Current v2.0 baseline (2026-08-11)
+
+The public v2.0 corpus freezes a closed Hello success body: negotiated `2.0`, the four configured
+limits, the ordered current operation list, and a non-secret build identity. The reference client
+rejects a generic success envelope that omits or changes any of those fields. An incompatible
+initial Hello is likewise a public fixture and the real daemon-process runner proves it returns
+typed `protocol_incompatible` before any durable session allocation.
+
+This is deliberately a closed v2.0 schema, not an assertion that unknown fields are safe today.
+Any semantic field addition must first define the next negotiated minor's absence/unknown-field
+behavior, add old/new corpus fixtures, and update the independent-client gate before it is
+advertised. Corpus-only additions that do not alter v2.0 semantics may retain manifest schema 1,
+but must add a SHA-256-pinned fixture, decoder validation, and a receipt describing the matrix
+change.
 
 Provider-private launch descriptor and guest relay protocols are separately versioned. Their fields
 do not automatically become public v2 request fields.
