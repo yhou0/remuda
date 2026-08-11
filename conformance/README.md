@@ -47,4 +47,4 @@ response loss deliberately abandons the first response, while restart terminates
 and reuses only its state directory. Attach credentials are runtime-only and its public fixture
 contains only opaque non-secret bytes. It uses a
 short, process-owned `/tmp/rcp-*` directory because macOS UDS paths are length-bounded, and removes
-only that directory when the child is reaped.
+only that owner-only (`0700`) directory when the child is reaped.

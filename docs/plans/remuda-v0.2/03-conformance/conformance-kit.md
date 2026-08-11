@@ -36,7 +36,8 @@ fixtures without a daemon. Its `mock-daemon` mode executes two admission scenari
 real UDS connection handler in-process; `mock-daemon-process <REMUDAD_BIN>` now separately launches
 the daemon binary for capacity, immutable replay, Start/Stop response-loss replay, daemon
 restart/replay, binary attach echo/half-close, and attach reconnect. Guest relay/Tart attach proof
-remains the next boundary.
+remains the next boundary. Its short per-run `/tmp/rcp-*` state/socket directory is set owner-only
+before the daemon starts and only that exact directory is removed after the child is reaped.
 
 ## Current L0 evidence (2026-08-11)
 

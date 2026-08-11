@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -548,6 +549,8 @@ impl ProcessDaemon {
             PathBuf::from("/tmp").join(format!("rcp-{}-{}", std::process::id(), process_nonce()));
         fs::create_dir(&directory)
             .map_err(|error| format!("create process fixture root: {error}"))?;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("restrict process fixture root: {error}"))?;
         Self::start_in_directory(daemon_binary, directory, max_sessions)
     }
 

@@ -11,7 +11,7 @@
   - `cargo test --workspace --no-fail-fast` passed (215 tests across 29 suites).
 - Evidence: public Hello negotiation succeeds; first StartSession succeeds; second parses as typed,
   non-retryable `capacity_busy`; public `PS` reports exactly one session. The runner places its
-  socket/state only under a unique short `/tmp/rcp-*` directory and reaps the child before removing
-  that exact directory.
+  socket/state only under a unique short owner-only (`0700`) `/tmp/rcp-*` directory and reaps the
+  child before removing that exact directory.
 - Not covered: daemon-process immutable replay, response-loss/restart, attach/reconnect, Tart,
   physical guest image, and independent-client evidence.
