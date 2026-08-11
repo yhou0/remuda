@@ -202,4 +202,21 @@ mod tests {
             .join("conformance");
         assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 6 }));
     }
+
+    #[test]
+    fn decode_only_rejects_a_manifest_fixture_path_that_escapes_the_corpus_root() {
+        let root = std::env::temp_dir().join(format!("remuda-conformance-{}", std::process::id()));
+        fs::create_dir(&root).expect("create temporary corpus root");
+        fs::write(
+            root.join("manifest.json"),
+            r#"{"schema_version":1,"protocol":{"major":2,"minor":0},"fixtures":[{"id":"CF-path","kind":"v2_control_request","path":"../outside.json","sha256":"00"}]}"#,
+        )
+        .expect("write unsafe fixture manifest");
+
+        assert_eq!(
+            decode_only(&root),
+            Err("fixture CF-path has an unsafe relative path".into())
+        );
+        fs::remove_dir_all(root).expect("remove temporary corpus root");
+    }
 }

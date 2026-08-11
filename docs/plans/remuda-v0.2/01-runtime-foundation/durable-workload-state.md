@@ -152,7 +152,7 @@ to `/bin/cat`.
   structured `declared_v1` launch facts and migrates without fingerprint argv parsing. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, stale-temporary removal on restart, and recovery from a simulated
   pre-write, pre-rename, or post-rename persistence failure.
-- L1: `cargo test --workspace` passes 203 tests across 25 suites after the store migration,
+- L1: `cargo test --workspace` passes 204 tests across 25 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
