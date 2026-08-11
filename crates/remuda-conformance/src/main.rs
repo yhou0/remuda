@@ -6,12 +6,12 @@ fn main() {
         [command] if command == "decode-only" => remuda_conformance::decode_only(default_root()),
         [command, root] if command == "decode-only" => remuda_conformance::decode_only(root),
         [command] if command == "mock-daemon" => {
-            remuda_conformance::mock_daemon_capacity_scenario(default_root())
-                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 1 })
+            remuda_conformance::mock_daemon_scenarios(default_root())
+                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 2 })
         }
         [command, root] if command == "mock-daemon" => {
-            remuda_conformance::mock_daemon_capacity_scenario(root)
-                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 1 })
+            remuda_conformance::mock_daemon_scenarios(root)
+                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 2 })
         }
         _ => Err("usage: remuda-conformance <decode-only|mock-daemon> [CONFORMANCE_ROOT]".into()),
     };

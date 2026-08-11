@@ -103,6 +103,72 @@ pub fn mock_daemon_capacity_scenario(root: impl AsRef<Path>) -> Result<(), Strin
     Ok(())
 }
 
+/// Executes the public author-actionable replay scenario through the real daemon UDS handler.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when the corpus, UDS negotiation, typed replay conflict, or
+/// provider-side-effect assertion differs from the pinned scenario.
+pub fn mock_daemon_author_actionable_scenario(root: impl AsRef<Path>) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/author-actionable.json"))
+        .map_err(|error| format!("read author-actionable scenario: {error}"))?;
+    validate_decision_scenario(&bytes)
+        .map_err(|error| format!("author-actionable scenario: {error}"))?;
+    let scenario: DecisionScenario = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("decode author-actionable scenario: {error}"))?;
+
+    let provider = MockProvider::default();
+    let daemon = Daemon::new(provider.clone(), MemoryStore::default(), 2);
+    let first = call_mock_daemon_start(
+        &daemon,
+        "cf-author-first",
+        "att-cf-author-first",
+        &scenario.request.idempotency_key,
+    )?;
+    if !first.ok || first.error.is_some() {
+        return Err("author-actionable first StartSession was not accepted".into());
+    }
+    let replay = call_mock_daemon_start(
+        &daemon,
+        "cf-author-replay",
+        "att-cf-author-replay",
+        &scenario.request.idempotency_key,
+    )?;
+    let error = replay
+        .error
+        .filter(|_| !replay.ok && replay.body.is_none())
+        .ok_or("author-actionable replay was not an operation error")?;
+    if error.operation != scenario.request.operation
+        || error.class != scenario.outcome.class
+        || error.code != "idempotency_conflict"
+        || error.retryable
+        || provider.create_calls() != 1
+    {
+        return Err(format!(
+            "author-actionable replay did not match the pinned outcome: operation={} class={} code={} retryable={} creates={}",
+            error.operation,
+            error.class,
+            error.code,
+            error.retryable,
+            provider.create_calls()
+        ));
+    }
+    Ok(())
+}
+
+/// Executes every currently UDS-backed public mock-daemon scenario.
+///
+/// # Errors
+///
+/// Returns the first non-secret scenario validation failure.
+pub fn mock_daemon_scenarios(root: impl AsRef<Path>) -> Result<(), String> {
+    let root = root.as_ref();
+    mock_daemon_capacity_scenario(root)?;
+    mock_daemon_author_actionable_scenario(root)
+}
+
 fn call_mock_daemon_start(
     daemon: &Daemon<MockProvider, MemoryStore>,
     request_id: &str,
@@ -503,5 +569,16 @@ mod tests {
             .expect("crate lives under workspace crates directory")
             .join("conformance");
         mock_daemon_capacity_scenario(root).expect("mock daemon capacity scenario passes");
+    }
+
+    #[test]
+    fn mock_daemon_author_actionable_replay_keeps_one_provider_resource() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("crate lives under workspace crates directory")
+            .join("conformance");
+        mock_daemon_author_actionable_scenario(root)
+            .expect("mock daemon author-actionable scenario passes");
     }
 }

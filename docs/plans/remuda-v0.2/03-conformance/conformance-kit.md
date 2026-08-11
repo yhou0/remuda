@@ -59,10 +59,11 @@ decision fixture, not yet a lifecycle scenario result.
 non-secret exact idempotency label to its class, zero additional provider creates, and the required
 and forbidden consumer actions; cleanup and provider-loss cases bind their matching control
 operation. The decode-only driver validates each closed schema against the decision mapping;
-The capacity-busy scenario is now additionally executed through the real `remudad` UDS handler and
-one-slot Mock provider: the first StartSession is accepted, the second returns the typed stable
-`capacity_busy` code, and the provider reports exactly one create. The other scenarios remain L0
-decode-only contracts.
+The capacity-busy and author-actionable replay scenarios are now additionally executed through the
+real `remudad` UDS handler and Mock provider: each first StartSession is accepted; capacity returns
+the stable `capacity_busy` code; an immutable replay conflict returns `idempotency_conflict`; and
+the provider reports exactly one create in each run. The other scenarios remain L0 decode-only
+contracts.
 
 ## Supported scenario corpus
 

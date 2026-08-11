@@ -26,6 +26,7 @@ Run the first UDS-backed scenario mode with:
 cargo run -p remuda-conformance -- mock-daemon
 ```
 
-It validates the corpus first, then uses the real `remudad` UDS connection handler with one-slot
-`MockProvider` capacity. The pinned capacity scenario proves the second StartSession produces a
-typed `capacity_busy` response and does not create another provider resource.
+It validates the corpus first, then uses the real `remudad` UDS connection handler with
+`MockProvider`. The pinned capacity scenario proves the second StartSession produces a typed
+`capacity_busy` response, while the author-actionable scenario proves an immutable idempotency-key
+conflict returns `idempotency_conflict`; neither creates another provider resource.
