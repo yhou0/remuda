@@ -1,7 +1,7 @@
 # Guest single-workload relay plan
 
-Status: active — GR-01 implemented at L0, GR-02 at L2, and GR-03 attachment ownership at L2;
-byte bridging, reconciliation, and cleanup remain planned
+Status: active — GR-01 implemented at L0 and GR-02/GR-03 fixture behavior at L2; reconciliation
+and cleanup remain planned
 
 ## User guarantee
 
@@ -125,7 +125,8 @@ After daemon restart:
    identical bootstrap returns the original PID and conflicting identity is rejected.
 3. provider fake-executable composition. **In progress at L2:** the fixture authenticates exact
    session/attempt identity, permits one sequential attachment, returns detach to `Ready`, and
-   reuses the original child PID. Its deterministic byte bridge is not implemented yet.
+   reuses the original child PID. A persistent relay-held stdin and dedicated stdout worker preserve
+   binary echo across detach/reconnect in the local fixture.
 4. durable inspect and restart reconciliation;
 5. Tart image integration;
 6. physical reconnect, loss, and cleanup receipts.
@@ -144,7 +145,8 @@ permissions, symlinks, and secret scans.
   conflict outcomes, no-side-effect inspection, owner-only directory/socket modes, and root-path
   refusal. See the [local-fixture receipt](../../../evaluation-receipts/2026-08-11-gr02-local-relay-l2.md).
 - L2: the same fixture covers exact-attempt attachment, busy rejection, detach, and reconnect to
-  the original PID; see the [attachment-ownership receipt](../../../evaluation-receipts/2026-08-11-gr03-attachment-ownership-l2.md).
+  the original PID plus binary `cat` echo across reconnect; see the
+  [attachment-ownership receipt](../../../evaluation-receipts/2026-08-11-gr03-attachment-ownership-l2.md).
 - Not yet claimed: a production guest relay, attachment bridge byte integrity, daemon restart
   reconciliation, symlink/owner mutation detection, bounded
   output, cleanup retry, or physical behavior.

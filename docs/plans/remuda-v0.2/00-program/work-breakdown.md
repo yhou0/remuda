@@ -14,7 +14,7 @@ Status: active backlog — current increment R1; LD-01 and LD-02 have L0 impleme
 | LD-05 | in progress | Fake relay L2 delivery/acknowledgement passes; compose it with the fixed Tart guest launcher after the relay lifecycle is available. |
 | GR-01 | implemented (L0) | ADR 0004 and exhaustive pure `GuestRelayPhase` transition tests define the one-child lifecycle. |
 | GR-02 | implemented (L2) | Local Unix-socket fixture proves one child, identical bootstrap, conflict, inspection, and private path modes. |
-| GR-03 | in progress (L2) | Exact sequential attach/detach/reconnect reuses one child PID; add deterministic byte bridge before marking implemented. |
+| GR-03 | implemented (L2 fixture) | Exact sequential attach/detach/reconnect and binary echo reuse one child PID; provider/Tart composition remains GR-04/LD-05 work. |
 
 LD-01/LD-02 do not satisfy the R1 exit gate: no L2 delivery, replay, cleanup, or physical evidence
 exists yet.

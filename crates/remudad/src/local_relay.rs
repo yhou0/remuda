@@ -9,11 +9,15 @@ use remuda_core::{AttemptId, GuestRelayPhase, LaunchDescriptor, SessionId};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 /// The outcome of a bootstrap request for one immutable session identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,6 +69,17 @@ struct LocalRelayEntry {
     child: Child,
     listener: UnixListener,
     directory: PathBuf,
+    child_stdin: Arc<Mutex<ChildStdin>>,
+    attachment: Arc<Mutex<Option<UnixStream>>>,
+    attachment_active: Option<Arc<AtomicBool>>,
+}
+
+/// One fixture attachment stream bound to an existing workload child.
+pub(crate) struct LocalRelayAttachment {
+    /// Existing child process identity; attaching never creates it.
+    pub(crate) child_pid: u32,
+    /// Opaque byte stream after the fixture's exact identity admission.
+    pub(crate) stream: UnixStream,
 }
 
 impl LocalRelayFixture {
@@ -114,11 +129,25 @@ impl LocalRelayFixture {
         let workload = descriptor.workload().argv();
         let Ok(mut child) = Command::new(&workload[0])
             .args(&workload[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
         else {
+            drop(listener);
+            let _ = fs::remove_dir_all(&directory);
+            return Err(LocalRelayError::Infrastructure);
+        };
+        let Some(child_stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(listener);
+            let _ = fs::remove_dir_all(&directory);
+            return Err(LocalRelayError::Infrastructure);
+        };
+        let Some(child_stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
             drop(listener);
             let _ = fs::remove_dir_all(&directory);
             return Err(LocalRelayError::Infrastructure);
@@ -133,6 +162,8 @@ impl LocalRelayFixture {
             return Err(LocalRelayError::Infrastructure);
         }
         let child_pid = child.id();
+        let attachment = Arc::new(Mutex::new(None));
+        spawn_output_bridge(child_stdout, Arc::clone(&attachment));
         self.entries.insert(
             session_id,
             LocalRelayEntry {
@@ -141,6 +172,9 @@ impl LocalRelayFixture {
                 child,
                 listener,
                 directory,
+                child_stdin: Arc::new(Mutex::new(child_stdin)),
+                attachment,
+                attachment_active: None,
             },
         );
         Ok(LocalRelayBootstrapResult::Started { child_pid })
@@ -164,7 +198,7 @@ impl LocalRelayFixture {
         &mut self,
         session_id: &SessionId,
         attempt_id: &AttemptId,
-    ) -> Result<u32, LocalRelayError> {
+    ) -> Result<LocalRelayAttachment, LocalRelayError> {
         let entry = self
             .entries
             .get_mut(session_id)
@@ -187,8 +221,22 @@ impl LocalRelayFixture {
             entry.phase = GuestRelayPhase::Failed;
             return Err(LocalRelayError::Infrastructure);
         }
+        let (client, relay) = UnixStream::pair().map_err(|_| LocalRelayError::Infrastructure)?;
+        let output = relay
+            .try_clone()
+            .map_err(|_| LocalRelayError::Infrastructure)?;
+        let active = Arc::new(AtomicBool::new(true));
+        *entry
+            .attachment
+            .lock()
+            .map_err(|_| LocalRelayError::Infrastructure)? = Some(output);
+        entry.attachment_active = Some(Arc::clone(&active));
+        spawn_input_bridge(relay, Arc::clone(&entry.child_stdin), active);
         entry.phase = GuestRelayPhase::Attached;
-        Ok(entry.child.id())
+        Ok(LocalRelayAttachment {
+            child_pid: entry.child.id(),
+            stream: client,
+        })
     }
 
     /// Records a caller disconnect while retaining the same child for a later attachment.
@@ -200,6 +248,13 @@ impl LocalRelayFixture {
         if entry.phase != GuestRelayPhase::Attached {
             return Err(LocalRelayError::Infrastructure);
         }
+        if let Some(active) = entry.attachment_active.take() {
+            active.store(false, Ordering::Release);
+        }
+        *entry
+            .attachment
+            .lock()
+            .map_err(|_| LocalRelayError::Infrastructure)? = None;
         entry.phase = GuestRelayPhase::Ready;
         Ok(())
     }
@@ -227,6 +282,63 @@ impl LocalRelayFixture {
         drop(entry.listener);
         fs::remove_dir_all(&entry.directory).map_err(|_| LocalRelayError::Infrastructure)
     }
+}
+
+fn spawn_input_bridge(
+    mut relay: UnixStream,
+    child_stdin: Arc<Mutex<ChildStdin>>,
+    active: Arc<AtomicBool>,
+) {
+    thread::spawn(move || {
+        let _ = relay.set_read_timeout(Some(Duration::from_millis(20)));
+        let mut bytes = [0_u8; 4096];
+        while active.load(Ordering::Acquire) {
+            match relay.read(&mut bytes) {
+                Ok(count) => {
+                    if count == 0 || !active.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let Ok(mut stdin) = child_stdin.lock() else {
+                        return;
+                    };
+                    if stdin.write_all(&bytes[..count]).is_err() {
+                        return;
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(_) => return,
+            }
+        }
+    });
+}
+
+fn spawn_output_bridge(
+    mut child_stdout: impl Read + Send + 'static,
+    attachment: Arc<Mutex<Option<UnixStream>>>,
+) {
+    thread::spawn(move || {
+        let mut bytes = [0_u8; 4096];
+        loop {
+            let Ok(count) = child_stdout.read(&mut bytes) else {
+                return;
+            };
+            if count == 0 {
+                return;
+            }
+            let Ok(mut current) = attachment.lock() else {
+                return;
+            };
+            if let Some(stream) = current.as_mut() {
+                if stream.write_all(&bytes[..count]).is_err() {
+                    *current = None;
+                }
+            }
+        }
+    });
 }
 
 impl Drop for LocalRelayFixture {
@@ -360,24 +472,22 @@ mod tests {
             panic!("first bootstrap starts child");
         };
         let wrong_attempt = AttemptId::parse("att-local-wrong").expect("valid attempt");
-        assert_eq!(
+        assert!(matches!(
             fixture.attach(descriptor.session_id(), &wrong_attempt),
             Err(LocalRelayError::Conflict)
-        );
-        assert_eq!(
-            fixture
-                .attach(descriptor.session_id(), descriptor.attempt_id())
-                .expect("exact attach"),
-            child_pid
-        );
+        ));
+        let attachment = fixture
+            .attach(descriptor.session_id(), descriptor.attempt_id())
+            .expect("exact attach");
+        assert_eq!(attachment.child_pid, child_pid);
         assert_eq!(
             fixture.inspect(descriptor.session_id()),
             Some(GuestRelayPhase::Attached)
         );
-        assert_eq!(
+        assert!(matches!(
             fixture.attach(descriptor.session_id(), descriptor.attempt_id()),
             Err(LocalRelayError::AttachBusy)
-        );
+        ));
         fixture
             .detach(descriptor.session_id())
             .expect("detach returns ready");
@@ -385,11 +495,53 @@ mod tests {
             fixture.inspect(descriptor.session_id()),
             Some(GuestRelayPhase::Ready)
         );
-        assert_eq!(
-            fixture
-                .attach(descriptor.session_id(), descriptor.attempt_id())
-                .expect("reconnect existing child"),
-            child_pid
-        );
+        let attachment = fixture
+            .attach(descriptor.session_id(), descriptor.attempt_id())
+            .expect("reconnect existing child");
+        assert_eq!(attachment.child_pid, child_pid);
+    }
+
+    #[test]
+    fn byte_bridge_keeps_cat_alive_across_detach_and_reconnect() {
+        let mut fixture = LocalRelayFixture::new(fixture_root()).expect("private fixture root");
+        let descriptor = descriptor("att-local-cat", vec!["/bin/cat".into()]);
+        let LocalRelayBootstrapResult::Started { child_pid } = fixture
+            .bootstrap(descriptor.clone())
+            .expect("start cat child")
+        else {
+            panic!("bootstrap starts cat");
+        };
+        let mut first = fixture
+            .attach(descriptor.session_id(), descriptor.attempt_id())
+            .expect("first attachment");
+        first
+            .stream
+            .write_all(b"one\0")
+            .expect("write first payload");
+        let mut first_echo = [0_u8; 4];
+        first
+            .stream
+            .read_exact(&mut first_echo)
+            .expect("read first echo");
+        assert_eq!(first_echo, *b"one\0");
+        fixture
+            .detach(descriptor.session_id())
+            .expect("detach first client");
+        drop(first);
+
+        let mut second = fixture
+            .attach(descriptor.session_id(), descriptor.attempt_id())
+            .expect("second attachment");
+        assert_eq!(second.child_pid, child_pid);
+        second
+            .stream
+            .write_all(b"two\xff")
+            .expect("write second payload");
+        let mut second_echo = [0_u8; 4];
+        second
+            .stream
+            .read_exact(&mut second_echo)
+            .expect("read second echo");
+        assert_eq!(second_echo, *b"two\xff");
     }
 }
