@@ -147,7 +147,7 @@ negative/mutation demonstration.
 | ID | Layer | Scenario | Expected result | Guard |
 |---|---|---|---|---|
 | CF-001 | L0 | canonical Hello/control fixtures | exact decode/encode | no |
-| CF-002 | L0 | unsupported major/minor requirement | reject before side effect | yes |
+| CF-002 | L0/L1 | unsupported major/minor requirement | typed rejection before side effect; process runner proves no durable session allocation | yes |
 | CF-003 | L0/L1 | missing required capability | reject before admission | yes |
 | CF-004 | L0 | unknown fields and nesting/frame limits | bounded typed rejection | yes |
 | CF-005 | L1 | response request-ID mismatch/trailing frame | client rejects | yes |

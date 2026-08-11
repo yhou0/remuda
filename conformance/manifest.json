@@ -17,7 +17,7 @@
       "sha256": "cbbd0af65923bf8dc8da42c251d6307bb8c6e341fd46e176648ad25144b1e220"
     },
     {
-      "id": "CF-014-hello-incompatible",
+      "id": "CF-002-hello-incompatible",
       "kind": "v2_control_malformed",
       "path": "wire/malformed/hello-unsupported-version.json",
       "expected_error": "protocol_incompatible",

@@ -1,4 +1,4 @@
-# CF-03 L1: incompatible Hello process receipt
+# CF-002 L1: incompatible Hello process receipt
 
 - Date: 2026-08-11
 - Scope: public v2 Hello version negotiation through a separately spawned `remudad --provider

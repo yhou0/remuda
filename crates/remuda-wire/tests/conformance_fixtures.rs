@@ -60,7 +60,7 @@ fn manifest_pins_the_supported_hello_fixture_hashes() {
         fixture["id"] == "CF-004-response" && fixture["expected_error"] == "malformed_response"
     }));
     assert!(fixtures.iter().any(|fixture| {
-        fixture["id"] == "CF-014-hello-incompatible"
+        fixture["id"] == "CF-002-hello-incompatible"
             && fixture["expected_error"] == "protocol_incompatible"
             && fixture["sha256"]
                 == "299e61ec5e9c3bb454b9e1e4d81ceae8888afc15bfc6ab45305498bdc2b7823a"
