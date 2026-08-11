@@ -1,6 +1,6 @@
 use remuda_core::{
     CapabilitySet, CreatedSession, DoctorCheck, Durability, Isolation, Provider, ProviderError,
-    ProviderEvent, ProviderSession, SessionId, SessionPhase, SessionSpec, WorkloadSpec,
+    ProviderEvent, ProviderSession, SessionId, SessionPhase, SessionSpec,
 };
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::BTreeMap;
@@ -61,7 +61,6 @@ pub struct TartProvider {
     config: TartConfig,
     launched: Mutex<BTreeMap<SessionId, Child>>,
     attached: Mutex<BTreeMap<SessionId, Child>>,
-    workloads: Mutex<BTreeMap<SessionId, WorkloadSpec>>,
 }
 
 impl TartProvider {
@@ -76,7 +75,6 @@ impl TartProvider {
             config,
             launched: Mutex::new(BTreeMap::new()),
             attached: Mutex::new(BTreeMap::new()),
-            workloads: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -347,14 +345,6 @@ impl Provider for TartProvider {
             let _ = self.reap_launch(id);
             return Err(error);
         }
-        if let Some(workload) = spec.workload.clone() {
-            self.workloads
-                .lock()
-                .map_err(|_| {
-                    ProviderError::Unavailable("Tart workload registry is unavailable".into())
-                })?
-                .insert(id.clone(), workload);
-        }
         Ok(CreatedSession {
             resource_id: name,
             guest_cwd: self.config.guest_cwd.clone(),
@@ -378,12 +368,6 @@ impl Provider for TartProvider {
         }
         self.reap_attachment(id)?;
         self.reap_launch(id)?;
-        self.workloads
-            .lock()
-            .map_err(|_| {
-                ProviderError::Unavailable("Tart workload registry is unavailable".into())
-            })?
-            .remove(id);
         Ok(())
     }
 
@@ -418,7 +402,9 @@ impl Provider for TartProvider {
         &self,
         id: &SessionId,
         attempt_id: &remuda_core::AttemptId,
+        launch: Option<&remuda_core::DurableLaunch>,
     ) -> Result<remuda_core::ProviderAttachment, ProviderError> {
+        let workload = workload_for_attachment(launch, &self.config.guest_cwd)?;
         if !self.exists(id)? {
             return Err(ProviderError::NotFound);
         }
@@ -429,14 +415,6 @@ impl Provider for TartProvider {
         // bounded one-shot command is the provider-level readiness handshake; only after it
         // succeeds do we expose the long-lived opaque stream to the daemon.
         self.wait_for_guest_agent(&name)?;
-        let workload = self
-            .workloads
-            .lock()
-            .map_err(|_| {
-                ProviderError::Unavailable("Tart workload registry is unavailable".into())
-            })?
-            .get(id)
-            .cloned();
         let declared_workload = workload.is_some();
         let workload_arguments = workload.map_or_else(
             || vec!["/bin/cat".to_owned()],
@@ -523,6 +501,27 @@ impl Provider for TartProvider {
             attempt_id: attempt_id.clone(),
             stream: client,
         })
+    }
+}
+
+fn workload_for_attachment(
+    launch: Option<&remuda_core::DurableLaunch>,
+    configured_workspace: &str,
+) -> Result<Option<remuda_core::WorkloadSpec>, ProviderError> {
+    let Some(launch) = launch else {
+        return Ok(None);
+    };
+    match &launch.workload {
+        remuda_core::DurableWorkload::LegacyCat => Ok(None),
+        remuda_core::DurableWorkload::DeclaredV1(workload) => {
+            if launch.guest_workspace.as_str() != configured_workspace {
+                return Err(ProviderError::InvalidRequest(
+                    "durable launch workspace does not match configured Tart guest workspace"
+                        .into(),
+                ));
+            }
+            Ok(Some(workload.clone()))
+        }
     }
 }
 
@@ -660,7 +659,10 @@ fn validate_config(config: &TartConfig) -> Result<(), ProviderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda_core::{AttemptId, CapabilitySet};
+    use remuda_core::{
+        AbsoluteGuestPath, AttemptId, CapabilitySet, DurableLaunch, DurableLaunchStatus,
+        DurableWorkload, WorkloadSpec,
+    };
     use std::fs;
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
@@ -727,6 +729,18 @@ mod tests {
             workload: None,
             bootstrap: None,
         }
+    }
+
+    fn declared_launch(workload: WorkloadSpec) -> DurableLaunch {
+        DurableLaunch::new(
+            DurableWorkload::DeclaredV1(workload),
+            remuda_core::LAUNCH_DESCRIPTOR_VERSION_V1,
+            remuda_core::RELAY_PROTOCOL_VERSION_V1,
+            "relay-ses_fake_tart".into(),
+            AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe guest workspace"),
+            DurableLaunchStatus::NotStarted,
+        )
+        .expect("valid durable launch")
     }
 
     #[test]
@@ -970,11 +984,13 @@ esac
         provider
             .create(&session_id(), &workload_spec)
             .expect("create physical workload fixture");
+        let launch = declared_launch(workload_spec.workload.clone().expect("declared workload"));
 
         let attachment = provider
             .attach(
                 &session_id(),
                 &AttemptId::parse("att-fake-tart").expect("valid attempt"),
+                Some(&launch),
             )
             .expect("exact readiness acknowledgement opens the stream");
         let mut input = attachment.stream.try_clone().expect("clone stream");
@@ -995,6 +1011,81 @@ esac
             fake.calls()
                 .contains("exec\n-i\nremuda-ses_fake_tart\n/usr/local/bin/remuda-fixture\n--\n")
         );
+    }
+
+    #[test]
+    fn declared_workload_attachment_uses_durable_argv_after_provider_recreation() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+for argument in "$@"; do
+  printf '%s\n' "$argument" >> "$0.calls"
+done
+printf '%s\n' -- >> "$0.calls"
+case "$1" in
+  list) printf '%s\n' remuda-ses_fake_tart ;;
+  exec)
+    if [ "$3" = "/usr/bin/true" ] || [ "$4" = "/usr/bin/true" ]; then exit 0; fi
+    printf '%s\n' 'REMUDA_READY v1 ses_fake_tart att-fake-tart'
+    cat
+    ;;
+esac
+"#,
+        );
+        let first = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid first Tart provider");
+        drop(first);
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid recreated Tart provider");
+        let launch = declared_launch(
+            WorkloadSpec::new(vec![
+                "/usr/local/bin/remuda-fixture".into(),
+                "--once".into(),
+            ])
+            .expect("valid declared workload"),
+        );
+
+        let attachment = provider
+            .attach(
+                &session_id(),
+                &AttemptId::parse("att-fake-tart").expect("valid attempt"),
+                Some(&launch),
+            )
+            .expect("durable launch opens attachment after provider recreation");
+        drop(attachment);
+
+        assert!(fake.calls().contains(
+            "exec\n-i\nremuda-ses_fake_tart\n/usr/local/bin/remuda-fixture\n--once\n--\n"
+        ));
+    }
+
+    #[test]
+    fn declared_attachment_rejects_a_durable_workspace_from_another_tart_contract() {
+        let fake = FakeTart::new("#!/bin/sh\nexit 99\n");
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart provider");
+        let launch = DurableLaunch::new(
+            DurableWorkload::DeclaredV1(
+                WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into()])
+                    .expect("valid declared workload"),
+            ),
+            remuda_core::LAUNCH_DESCRIPTOR_VERSION_V1,
+            remuda_core::RELAY_PROTOCOL_VERSION_V1,
+            "relay-ses_fake_tart".into(),
+            AbsoluteGuestPath::parse("/Users/admin/other-workspace")
+                .expect("safe mismatched workspace"),
+            DurableLaunchStatus::NotStarted,
+        )
+        .expect("valid durable launch");
+
+        assert!(matches!(
+            provider.attach(
+                &session_id(),
+                &AttemptId::parse("att-fake-tart").expect("valid attempt"),
+                Some(&launch),
+            ),
+            Err(ProviderError::InvalidRequest(evidence)) if evidence.contains("workspace")
+        ));
+        assert!(!fake.binary.with_extension("calls").exists());
     }
 
     #[test]
@@ -1024,11 +1115,13 @@ esac
         provider
             .create(&session_id(), &workload_spec)
             .expect("create physical workload fixture");
+        let launch = declared_launch(workload_spec.workload.clone().expect("declared workload"));
 
         let error = provider
             .attach(
                 &session_id(),
                 &AttemptId::parse("att-fake-tart").expect("valid attempt"),
+                Some(&launch),
             )
             .expect_err("mismatched readiness identity must fail closed");
         assert!(

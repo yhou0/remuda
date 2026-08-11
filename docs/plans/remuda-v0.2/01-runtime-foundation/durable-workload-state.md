@@ -9,11 +9,13 @@ An accepted declared workload remains the same immutable workload across idempot
 restart, inspection, reattachment, and cleanup. A restart never converts it to the legacy `/bin/cat`
 transport or starts a second workload.
 
-## Current defect
+## Original defect and remaining boundary
 
-The request fingerprint includes the workload, but the normalized `WorkloadSpec` is held only in
-`TartProvider.workloads`. The durable `SessionRecord` cannot reconstruct the argv or relay contract.
-Provider memory therefore becomes a hidden second authority and disappears on restart.
+The request fingerprint includes the workload, but earlier implementation held normalized argv only
+in `TartProvider.workloads`; provider memory was a hidden second authority and disappeared on
+restart. Tart attachment now receives the durable launch record from the daemon and the provider
+map has been removed. The remaining boundary is relay lifecycle: direct attach execution has not
+yet become the stable one-workload relay required for reconnect/restart semantics.
 
 ## Proposed `sessions.v6` additions
 
@@ -111,6 +113,9 @@ that phase. A provider or guest observation never overwrites immutable workload 
    attempt/idempotency indexes and a bounded public lookup API remain open.
 5. crash injection at every save edge.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
+   **Implemented at L1 for Tart attachment:** the daemon passes the durable launch to the provider,
+   which reconstructs exact argv from it after provider recreation and rejects a mismatched guest
+   workspace before invoking Tart. Relay-based single-workload attach/restart is still GR-04 work.
 
 ## Required tests
 
@@ -139,13 +144,16 @@ to `/bin/cat`.
 - L1: a declared workload is accepted only after its provider supplies an immutable guest
   workspace contract. Exact argv, descriptor/relay versions, relay identity, and `not_started`
   state are durable before `Provider::create`; an unsupported provider creates nothing.
+- L1: `TartProvider.workloads` no longer exists. A recreated Tart provider receives exact declared
+  argv from the durable launch passed by the daemon; it never uses the legacy `/bin/cat` fallback
+  for that declared record and fences the configured guest workspace before any Tart command.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
-  workload fixture, injected file/directory sync failures, relay-ready persistence, restart
-  reconciliation, or provider reconstruction.
+  workload fixture, injected file/directory sync failures, relay-ready persistence, full daemon
+  restart reconciliation, or relay-based single-workload attach/reconnect.
 
 ## Acceptance gate
 
-- no provider-local map is required to determine workload or relay identity;
+- no provider-local map is required to determine declared workload or relay identity;
 - every legacy record stays inspectable/stoppable and never becomes a declared workload;
 - a declared workload survives daemon restart byte-for-byte;
 - crash injection leaves one record, at most one VM, at most one guest workload, and a resumable or

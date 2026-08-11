@@ -385,7 +385,10 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
         let ProviderAttachment {
             attempt_id: producer_attempt_id,
             stream,
-        } = match self.provider.attach(id, attempt_id) {
+        } = match self
+            .provider
+            .attach(id, attempt_id, record.durable_launch.as_ref())
+        {
             Ok(attachment) => attachment,
             Err(error) => return self.abort_attach(record, causation_id, provider_evidence(error)),
         };

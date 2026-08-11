@@ -163,6 +163,7 @@ impl Provider for MockProvider {
         &self,
         id: &SessionId,
         attempt_id: &AttemptId,
+        _launch: Option<&remuda_core::DurableLaunch>,
     ) -> Result<ProviderAttachment, ProviderError> {
         if !self
             .state

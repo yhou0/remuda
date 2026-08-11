@@ -1,6 +1,6 @@
 use crate::{
-    AbsoluteGuestPath, AttemptId, BootstrapMetadata, BootstrapSecret, CapabilitySet, SessionId,
-    SessionPhase, SessionSpec,
+    AbsoluteGuestPath, AttemptId, BootstrapMetadata, BootstrapSecret, CapabilitySet, DurableLaunch,
+    SessionId, SessionPhase, SessionSpec,
 };
 use std::os::unix::net::UnixStream;
 
@@ -116,6 +116,7 @@ pub trait Provider: Send + Sync {
         &self,
         _id: &SessionId,
         _attempt_id: &AttemptId,
+        _launch: Option<&DurableLaunch>,
     ) -> Result<ProviderAttachment, ProviderError> {
         Err(ProviderError::Unsupported)
     }
