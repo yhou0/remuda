@@ -1279,6 +1279,45 @@ mod tests {
     }
 
     #[test]
+    fn recovery_refuses_an_unsafe_temporary_directory() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-v6-unsafe-temp-{}", SessionId::new()));
+        fs::create_dir(&state_dir).expect("create temporary state directory");
+        let record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-v6-unsafe-temp".into(),
+            request_fingerprint: "v6-unsafe-temp".into(),
+            phase: SessionPhase::Running,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([15; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "v6-unsafe-temp".into(),
+        };
+        fs::write(
+            state_dir.join("sessions.v6"),
+            format!("{}\n", encode_v6_record(&record)),
+        )
+        .expect("write committed v6 target");
+        fs::create_dir(state_dir.join("sessions.v6.tmp")).expect("create unsafe temporary");
+
+        assert!(matches!(
+            FileSessionStore::open(&state_dir),
+            Err(StoreError(evidence)) if evidence == "interrupted session-store temporary has an unsafe directory type"
+        ));
+        assert!(state_dir.join("sessions.v6.tmp").is_dir());
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
     fn state_directory_and_current_store_file_are_owner_only() {
         let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()

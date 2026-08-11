@@ -136,7 +136,7 @@ to `/bin/cat`.
   `durable_launch: None` and its attach verifier. A v5 fingerprint that declares a workload is
   rejected without parsing its argv. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, and stale-temporary removal on restart.
-- L1: `cargo test --workspace` passes 175 tests across 21 suites after the store migration,
+- L1: `cargo test --workspace` passes 176 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
