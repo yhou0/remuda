@@ -1,7 +1,7 @@
 # Public protocol conformance kit plan
 
-Status: started — BASE-03/CF-01 L0 Hello fixture slice implemented; lifecycle corpus and driver
-remain planned
+Status: started — BASE-03/CF-01 L0 wire corpus and CF-02 in-process UDS admission slices are
+implemented; daemon-process lifecycle corpus remains planned
 
 ## Goal
 
@@ -31,8 +31,10 @@ conformance/
 
 The process-level driver may live under a small test-tool crate or script, but it must launch the
 published daemon binary and communicate only over its UDS. Its fixture format remains language-
-neutral. The L0 `remuda-conformance decode-only` command now validates the checked-in manifest and
-fixtures without a daemon; its mock-daemon/process scenario mode remains the next boundary.
+neutral. The L0 `remuda-conformance decode-only` command validates the checked-in manifest and
+fixtures without a daemon. Its current `mock-daemon` mode executes two admission scenarios through
+the real UDS connection handler in-process; launching a separate daemon binary remains the next
+driver boundary.
 
 ## Current L0 evidence (2026-08-11)
 
@@ -46,8 +48,8 @@ The public wire crate also exposes the closed response-envelope parser needed by
 client, and the reference Rust client now consumes that parser for Hello, operation, and attach
 responses. `remuda-conformance decode-only` validates the same public assets with manifest version,
 path-confinement, checksum, exact-frame, typed-decode, and mismatch checks. This establishes a
-public, language-neutral format only; it does not yet provide scenario YAML, a mock-daemon driver,
-attach binary fixtures, or an independent client result.
+public, language-neutral format with two in-process UDS admission executions; it does not yet
+provide daemon-process scenarios, attach binary fixtures, or an independent client result.
 
 `expected/decisions.json` now adds the L0 CF-04 decision contract for seven critical outcomes:
 author correction, capacity busy, transient-before-side-effects, uncertain-after-side-effects,
@@ -95,7 +97,8 @@ contracts.
 ## Driver modes
 
 1. `decode-only`: validate a consumer's parser against canonical fixtures.
-2. `mock-daemon`: run scenarios against real `remudad --provider mock`.
+2. `mock-daemon`: run scenarios against real `remudad --provider mock`; the current L1 slice uses
+   its real UDS handler in-process, and the process-spawning form remains planned.
 3. `fake-tart`: run provider-boundary scenarios with a fake executable/relay.
 4. `external-client`: invoke a configured client adapter and compare decisions.
 5. `physical`: select only scenarios with explicit L3 authorization and prerequisites.
