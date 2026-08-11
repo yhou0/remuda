@@ -13,6 +13,8 @@
   removes the incomplete temporary rather than accepting the Provisioning replacement.
 - Evidence: a daemon/store double commits `Provisioning` then returns an error; no provider create
   occurs, and a fresh daemon reconciles the resource-absent record to `Failed`.
+- Evidence: a separate daemon/store double commits `Booting` then returns an error; the daemon
+  destroys its created provider resource and durably records `Destroyed`.
 - Not covered: pre-write or operating-system file/directory-sync fault injection, daemon
-  compensation after uncertain Booting/Stopping/Destroyed persistence, multiple writers, relay restart reconciliation, or
+  compensation after uncertain Stopping/Destroyed persistence, multiple writers, relay restart reconciliation, or
   physical host crash evidence.

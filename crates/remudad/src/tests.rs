@@ -798,6 +798,59 @@ fn restart_reconciles_a_post_commit_provisioning_error_without_creating_a_provid
 }
 
 #[derive(Clone)]
+struct CommitThenFailBootingStore {
+    inner: MemoryStore,
+    fail_booting_once: Arc<AtomicBool>,
+}
+
+impl Default for CommitThenFailBootingStore {
+    fn default() -> Self {
+        Self {
+            inner: MemoryStore::default(),
+            fail_booting_once: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl SessionStore for CommitThenFailBootingStore {
+    fn all(&self) -> Result<Vec<remuda_core::SessionRecord>, StoreError> {
+        self.inner.all()
+    }
+
+    fn insert(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.inner.insert(record)
+    }
+
+    fn save(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        if record.phase == SessionPhase::Booting
+            && self.fail_booting_once.swap(false, Ordering::SeqCst)
+        {
+            self.inner.save(record)?;
+            return Err(StoreError(
+                "injected post-commit failure while persisting Booting".into(),
+            ));
+        }
+        self.inner.save(record)
+    }
+}
+
+#[test]
+fn post_commit_booting_error_compensates_the_created_provider_resource_to_destroyed() {
+    let provider = MockProvider::default();
+    let store = CommitThenFailBootingStore::default();
+    let daemon = Daemon::new(provider.clone(), store.clone(), 1);
+
+    let result = daemon.request(&spec(), "post-commit-booting");
+
+    assert_eq!(result.failure, Some(FailureClass::TransientInfrastructure));
+    assert!(provider.list().expect("provider is compensated").is_empty());
+    assert_eq!(
+        store.all().expect("durable compensation result")[0].phase,
+        SessionPhase::Destroyed
+    );
+}
+
+#[derive(Clone)]
 struct CreateThenFailProvider {
     inner: MockProvider,
 }
