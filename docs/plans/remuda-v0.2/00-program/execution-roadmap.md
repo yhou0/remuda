@@ -3,10 +3,11 @@
 Status: active sequence — R1 remains open for Tart composition; parallel R2 v6-store groundwork
 has L1 evidence
 
-R0 timing checkpoint: BASE-01 is implemented. The fake guest-agent failure uses a phase-specific
-2-second command bound, while the dedicated 100ms `list` timeout test retains control-command
-timeout coverage. Three consecutive full workspace runs passed on 2026-08-11; R0 fixture freeze
-and CI receipt work remain tracked separately.
+R0 timing checkpoint: BASE-01 and BASE-02 are implemented. The fake guest-agent failure uses a
+phase-specific 2-second command bound, while the dedicated 100ms `list` timeout test retains
+control-command timeout coverage. Frozen v1-v5 store fixtures have stable SHA-256 assertions.
+Three consecutive full workspace runs passed on 2026-08-11; wire-fixture freeze and CI receipt
+work remain tracked separately.
 
 ## Increment model
 

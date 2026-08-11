@@ -7,6 +7,7 @@ Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementat
 | Task | Progress | Evidence / next boundary |
 |---|---|---|
 | BASE-01 | implemented | Guest-agent failure uses a 2s phase-specific command bound; three consecutive full workspace runs pass while the dedicated 100ms list-timeout negative remains. |
+| BASE-02 | implemented (L1) | Frozen v1-v5 store fixtures have committed SHA-256 assertions and migrate to v6 as legacy semantics. |
 | LD-01 | implemented | ADR 0003 accepts the fixed relay, 4-byte framing, and 65,536-byte payload cap. |
 | LD-02 | implemented (L0) | `LaunchDescriptor` and `RelayDescriptor` validation/redaction tests pass in `remuda-core`. |
 | LD-03 | implemented (L0) | Closed canonical JSON/base64 codec and exact 4-byte frame reader pass unit coverage. |
@@ -16,7 +17,7 @@ Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementat
 | GR-02 | implemented (L2) | Local Unix-socket fixture proves one child, identical bootstrap, conflict, inspection, and private path modes. |
 | GR-03 | implemented (L2 fixture) | Exact sequential attach/detach/reconnect and binary echo reuse one child PID; provider/Tart composition remains GR-04/LD-05 work. |
 | GR-05 | implemented (normal L2) | Idempotent fixture stop removes child, socket, and private directory after absence evidence; injected failure/retry remains open. |
-| DS-01 | implemented (L1 slice) | `sessions.v6` canonically hex-encodes exact declared argv and durable relay facts; external fixture checksums remain open. |
+| DS-01 | implemented (L1 slice) | `sessions.v6` canonically hex-encodes exact declared argv and durable relay facts; v1-v5 fixture checksums are frozen while a published v6 fixture remains open. |
 | DS-02 | implemented (L1 slice) | `SessionRecord` durable launch fields round-trip in v6; v1-v5 sources preserve legacy (`None`) semantics. Admission and restart reconstruction remain DS-04..05/GR-04 work. |
 | DS-03 | in progress (L1 slice) | v1-v5 decoders migrate to v6 without deriving argv from fingerprints; a declared v5 workload fingerprint fails closed. Pre-rename temp recovery and committed-v6 precedence pass; versioned transitional and injected sync-failure fixtures remain open. |
 

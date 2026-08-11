@@ -88,7 +88,8 @@ that phase. A provider or guest observation never overwrites immutable workload 
 1. v6 types and canonical encoding with fixture checksums. **Implemented at L1:** `DurableLaunch`
    distinguishes explicit `legacy_cat` from exact `declared_v1` argv and bounds non-secret relay
    identity/version/workspace/status facts; v6 hex-encodes argv boundaries rather than parsing a
-   fingerprint. Stable external fixture checksums remain open.
+   fingerprint. Frozen v1-v5 source fixtures have SHA-256 assertions; a published external v6
+   fixture checksum remains open.
 2. structured immutable launch fields in `SessionRecord`. **Implemented at L1:** current records
    round-trip the optional durable launch; every legacy decoder sets `durable_launch: None`, which
    means legacy semantics and never an implicit declared workload.
@@ -117,9 +118,11 @@ to `/bin/cat`.
   `durable_launch: None` and its attach verifier. A v5 fingerprint that declares a workload is
   rejected without parsing its argv. It also covers interrupted pre-rename migration recovery and
   prefers a committed v6 target over a stale v5 source.
-- L1: `cargo test --workspace` passes 158 tests across 21 suites after the store migration.
-- Not yet claimed: stable external fixture checksums, the versioned transitional v5 workload
-  fixture, injected file/directory sync failures, restart reconciliation, or provider reconstruction.
+- L1: `cargo test --workspace` passes 163 tests across 21 suites after the store migration and
+  fixture freeze.
+- Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
+  workload fixture, injected file/directory sync failures, restart reconciliation, or provider
+  reconstruction.
 
 ## Acceptance gate
 

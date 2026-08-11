@@ -626,6 +626,7 @@ fn sync_parent_directory(path: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
@@ -653,6 +654,65 @@ mod tests {
             "the private store may contain only a non-secret verifier"
         );
         assert_eq!(decode_v6_record(&encoded).expect("decode"), record);
+    }
+
+    #[test]
+    fn frozen_v1_through_v5_store_fixtures_have_stable_checksums_and_migrate_as_legacy() {
+        let fixtures = [
+            (
+                "sessions.v1",
+                include_str!("../../tests/fixtures/store/sessions.v1"),
+                "d81366ee07f35f4e81f1476f3bfcaf4bf61e9ad7fbcbf40d0f6f849f453c32bc",
+                "ses_fixture_v1_0001",
+            ),
+            (
+                "sessions.v2",
+                include_str!("../../tests/fixtures/store/sessions.v2"),
+                "d8cd893fe50260acfc4e571588c85ac474f36c7443a761a0519910f3c56b587b",
+                "ses_fixture_v2_0001",
+            ),
+            (
+                "sessions.v3",
+                include_str!("../../tests/fixtures/store/sessions.v3"),
+                "944810dcd4f36c521520eb8ababab5f11f035df95e745b57fce14b0a62ca0af8",
+                "ses_fixture_v3_0001",
+            ),
+            (
+                "sessions.v4",
+                include_str!("../../tests/fixtures/store/sessions.v4"),
+                "e10055a28cbb26d2a575149be4138886bb2273bcd8a3a9031902a3e060542e03",
+                "ses_fixture_v4_0001",
+            ),
+            (
+                "sessions.v5",
+                include_str!("../../tests/fixtures/store/sessions.v5"),
+                "5e9e9d1357c7e3e13b83b515afd79947f86b2bc31f48296c311d2480ac43aec2",
+                "ses_fixture_v5_0001",
+            ),
+        ];
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+
+        for (source_name, contents, checksum, expected_id) in fixtures {
+            assert_eq!(format!("{:x}", Sha256::digest(contents)), checksum);
+            let state_dir = workspace_root
+                .join("target")
+                .join(format!("frozen-{source_name}-{}", SessionId::new()));
+            fs::create_dir(&state_dir).expect("create temporary state directory");
+            fs::write(state_dir.join(source_name), contents).expect("write frozen source fixture");
+
+            let store = FileSessionStore::open(&state_dir).expect("migrate frozen source fixture");
+            let records = store.all().expect("read migrated frozen fixture");
+
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].id.as_str(), expected_id);
+            assert_eq!(records[0].durable_launch, None);
+            assert!(state_dir.join("sessions.v6").exists());
+
+            fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+        }
     }
 
     #[test]
