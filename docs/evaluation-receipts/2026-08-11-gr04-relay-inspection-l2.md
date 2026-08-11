@@ -15,6 +15,7 @@
     environment because the sandbox blocks Unix-socket binding.
 - Evidence: fake-Tart executes only `/usr/local/libexec/remuda-relay inspect`; the parser rejects
   malformed or unknown phases. Daemon tests prove exact inspection promotion without a second create
-  and cleanup when the reported attempt conflicts.
+  and cleanup when the reported attempt conflicts. The closed private launch descriptor now delivers
+  its immutable relay identity to the guest, allowing a real relay to echo the fact being compared.
 - Not covered: guest-image inspect implementation, persistent endpoint reattachment, physical Tart
   VM proof, concurrent inspect/stop races, or provider inspection timeouts beyond Tart command bounds.

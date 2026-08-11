@@ -337,6 +337,7 @@ impl TartProvider {
             created_at_epoch_ms,
             expires_at_epoch_ms,
             self.declared_guest_workspace(spec)?,
+            format!("relay-{id}"),
             workload.clone(),
             attach_token_hash.clone(),
             spec.bootstrap.clone(),

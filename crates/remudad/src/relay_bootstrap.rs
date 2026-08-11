@@ -130,6 +130,7 @@ mod tests {
             10,
             30,
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
+            "relay-ses_relay_bootstrap".into(),
             WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into(), "--serve".into()])
                 .expect("valid workload"),
             remuda_core::AttachTokenHash::from_bytes([2; 32]),

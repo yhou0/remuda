@@ -157,6 +157,7 @@ struct DescriptorV1 {
     created_at_epoch_ms: u64,
     expires_at_epoch_ms: u64,
     guest_workspace: String,
+    relay_identity: String,
     workload: WorkloadV1,
     attach_token_hash: String,
     bootstrap: Option<BootstrapV1>,
@@ -204,6 +205,7 @@ impl From<&LaunchDescriptor> for DescriptorV1 {
             created_at_epoch_ms: descriptor.created_at_epoch_ms(),
             expires_at_epoch_ms: descriptor.expires_at_epoch_ms(),
             guest_workspace: descriptor.guest_workspace().to_string(),
+            relay_identity: descriptor.relay_identity().to_owned(),
             workload: WorkloadV1 {
                 argv: descriptor.workload().argv().to_vec(),
             },
@@ -243,6 +245,7 @@ impl TryFrom<DescriptorV1> for LaunchDescriptor {
             value.expires_at_epoch_ms,
             AbsoluteGuestPath::parse(value.guest_workspace)
                 .map_err(|_| LaunchDescriptorError::Malformed)?,
+            value.relay_identity,
             WorkloadSpec::new(value.workload.argv).map_err(|_| LaunchDescriptorError::Malformed)?,
             decode_attach_token_hash(&value.attach_token_hash)?,
             bootstrap,
@@ -365,6 +368,7 @@ mod tests {
             10,
             30,
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
+            "relay-ses_codec_test".into(),
             WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into(), "--serve".into()])
                 .expect("valid workload"),
             AttachTokenHash::from_bytes([4; 32]),
@@ -479,6 +483,7 @@ mod tests {
             10,
             30,
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
+            "relay-ses_codec_oversized".into(),
             WorkloadSpec::new(vec!["x".repeat(4095); 8]).expect("maximum workload"),
             AttachTokenHash::from_bytes([5; 32]),
             Some(

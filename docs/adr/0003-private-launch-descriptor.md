@@ -23,7 +23,7 @@ exactly one private frame to that entrypoint's initial stdin:
 ```
 
 The payload limit is exactly 65,536 bytes. The descriptor schema is closed and contains the
-non-secret session/attempt/image/workspace/relay facts, one shell-free `WorkloadSpec`, and an
+non-secret session/attempt/image/workspace/relay facts, including an immutable relay identity, one shell-free `WorkloadSpec`, and an
 optional opaque bootstrap payload. The relay validates the descriptor and its expiry, creates only
 owner-private session state, starts the workload as an argument vector, and returns a bounded
 identity acknowledgement before any application byte is forwarded.
@@ -38,6 +38,10 @@ the descriptor's SHA-256 verifier and must return the exact bounded
 `REMUDA_RELAY_ATTACHED v1 <session> <attempt>` acknowledgement before application bytes flow.
 The raw bearer is neither durable nor placed in argv, environment, public protocol data, or
 diagnostics.
+
+The immutable relay identity is delivered only in this descriptor (not public argv or environment)
+and must be echoed by the fixed relay inspection response, so daemon restart can fence inspection
+evidence to one accepted durable launch.
 
 ## Consequences
 

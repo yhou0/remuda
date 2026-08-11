@@ -28,7 +28,7 @@ Bootstrapping | StartingChild | Ready | Attached -> Failed
 Rules:
 
 - `Bootstrapping` is entered only after a valid private descriptor;
-- the session/attempt tuple has one owner-only directory and one endpoint;
+- the session/attempt tuple plus immutable descriptor relay identity has one owner-only directory and one endpoint;
 - `StartingChild` may create exactly one child PID/process group;
 - a second bootstrap for the same exact identity returns existing state and never launches;
 - a bootstrap with conflicting attempt/workload returns conflict;

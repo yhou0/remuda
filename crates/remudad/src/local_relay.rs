@@ -410,6 +410,7 @@ mod tests {
             10,
             30,
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
+            "relay-ses_local_relay".into(),
             WorkloadSpec::new(argv).expect("valid workload"),
             attach_token().verifier(),
             None,

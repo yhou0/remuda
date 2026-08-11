@@ -71,6 +71,7 @@ pub struct LaunchDescriptor {
     created_at_epoch_ms: u64,
     expires_at_epoch_ms: u64,
     guest_workspace: AbsoluteGuestPath,
+    relay_identity: String,
     workload: WorkloadSpec,
     attach_token_hash: AttachTokenHash,
     bootstrap: Option<BootstrapSecret>,
@@ -93,6 +94,7 @@ impl LaunchDescriptor {
         created_at_epoch_ms: u64,
         expires_at_epoch_ms: u64,
         guest_workspace: AbsoluteGuestPath,
+        relay_identity: String,
         workload: WorkloadSpec,
         attach_token_hash: AttachTokenHash,
         bootstrap: Option<BootstrapSecret>,
@@ -107,6 +109,9 @@ impl LaunchDescriptor {
         if created_at_epoch_ms == 0 || expires_at_epoch_ms <= created_at_epoch_ms {
             return Err(ValidationError::InvalidLaunchDescriptorExpiry);
         }
+        if !crate::workload::valid_relay_identity(&relay_identity) {
+            return Err(ValidationError::InvalidRelayIdentity);
+        }
         if let Some(bootstrap) = &bootstrap {
             if bootstrap.is_expired_at(created_at_epoch_ms) {
                 return Err(ValidationError::InvalidLaunchDescriptorExpiry);
@@ -120,6 +125,7 @@ impl LaunchDescriptor {
             created_at_epoch_ms,
             expires_at_epoch_ms,
             guest_workspace,
+            relay_identity,
             workload,
             attach_token_hash,
             bootstrap,
@@ -173,6 +179,12 @@ impl LaunchDescriptor {
     #[must_use]
     pub fn guest_workspace(&self) -> &AbsoluteGuestPath {
         &self.guest_workspace
+    }
+
+    /// Returns the immutable non-secret identity that the guest relay must report on inspection.
+    #[must_use]
+    pub fn relay_identity(&self) -> &str {
+        &self.relay_identity
     }
 
     /// Returns the exact shell-free workload argument vector specification.
@@ -233,6 +245,7 @@ mod tests {
             created_at_epoch_ms,
             expires_at_epoch_ms,
             AbsoluteGuestPath::parse("/Users/admin/remuda")?,
+            "relay-ses_descriptor_test".into(),
             WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into(), "--serve".into()])?,
             AttachTokenHash::from_bytes([1; 32]),
             Some(BootstrapSecret::new(
@@ -258,6 +271,7 @@ mod tests {
         assert_eq!(descriptor.created_at_epoch_ms(), 10);
         assert_eq!(descriptor.expires_at_epoch_ms(), 20);
         assert_eq!(descriptor.guest_workspace().as_str(), "/Users/admin/remuda");
+        assert_eq!(descriptor.relay_identity(), "relay-ses_descriptor_test");
         assert_eq!(descriptor.workload().argv()[1], "--serve");
         assert_eq!(descriptor.attach_token_hash().as_bytes(), &[1; 32]);
         assert_eq!(

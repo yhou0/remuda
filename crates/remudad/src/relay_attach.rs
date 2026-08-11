@@ -245,6 +245,7 @@ mod tests {
             10,
             30,
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
+            "relay-ses_relay_attach".into(),
             WorkloadSpec::new(vec!["/usr/local/bin/remuda-fixture".into()]).expect("workload"),
             token.verifier(),
             Some(

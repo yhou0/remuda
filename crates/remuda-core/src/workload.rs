@@ -152,7 +152,7 @@ impl DurableLaunch {
     }
 }
 
-fn valid_relay_identity(value: &str) -> bool {
+pub(crate) fn valid_relay_identity(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_RELAY_IDENTITY_BYTES
         && value

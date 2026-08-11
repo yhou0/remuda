@@ -50,6 +50,7 @@ implementation details, not public workload argv.
   "created_at_epoch_ms": 0,
   "expires_at_epoch_ms": 0,
   "guest_workspace": "/Users/admin/remuda",
+  "relay_identity": "relay-ses_example",
   "attach_token_hash": "sha256 verifier only",
   "workload": {
     "argv": ["/usr/local/bin/remuda-fixture", "--serve"]
@@ -74,8 +75,10 @@ Schema decisions:
   at most 16 object/array levels;
 - descriptor bytes are capped independently from the public control frame;
 - workload bounds reuse `WorkloadSpec` exactly;
-- `session_id`, `attempt_id`, image digest, workspace, and relay version are non-secret but integrity-
+- `session_id`, `attempt_id`, image digest, workspace, relay identity, and relay version are non-secret but integrity-
   sensitive;
+- `relay_identity` is the bounded immutable durable identity echoed by the no-side-effect relay
+  inspection response; it is private descriptor data rather than public argv/environment;
 - `attach_token_hash` is the fixed 32-byte SHA-256 verifier of the bearer credential, never the
   bearer itself; a later relay attach frame can present the raw token privately for guest-side
   verification without putting it in durable state, argv, or ordinary environment;
