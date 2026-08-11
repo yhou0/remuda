@@ -563,6 +563,92 @@ pub fn mock_daemon_process_attach_reconnect_scenario(
     daemon.assert_running()
 }
 
+/// Executes the pinned attach credential-rejection scenario against a daemon process.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when a wrong attach credential receives workload bytes or changes
+/// the durable session before its typed rejection.
+pub fn mock_daemon_process_attach_rejection_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    let bytes = fs::read(root.join("scenarios/attach-wrong-token.json"))
+        .map_err(|error| format!("read attach rejection scenario: {error}"))?;
+    validate_attach_rejection_scenario(&bytes)
+        .map_err(|error| format!("attach rejection scenario: {error}"))?;
+    let mut daemon = ProcessDaemon::start(daemon_binary.as_ref(), 2)?;
+    let started = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-attach-rejection-start",
+        "att-cf-attach-rejection",
+        "cf-attach-rejection-001",
+    )?;
+    let session_id = response_session_id(&started)
+        .ok_or("attach rejection StartSession did not return a session ID")?
+        .to_owned();
+    let attempt_id = response_field(&started, "attempt_id")
+        .ok_or("attach rejection StartSession did not return an attempt ID")?
+        .to_owned();
+    let token = response_field(&started, "attach_token")
+        .ok_or("attach rejection StartSession did not return an attach token")?;
+    let first = if token.as_bytes().first() == Some(&b'a') {
+        "b"
+    } else {
+        "a"
+    };
+    let wrong_token = format!("{first}{}", &token[1..]);
+    let mut stream = UnixStream::connect(daemon.socket_path())
+        .map_err(|error| format!("connect process daemon rejected AttachSession: {error}"))?;
+    write_control_frame(
+        &mut stream,
+        r#"{"protocol":{"major":2,"minor":0},"request_id":"cf-process-attach-rejection-hello","operation":"Hello","body":{"client_name":"remuda-conformance","supported_versions":[{"major":2,"minor":0}]}}"#,
+    )?;
+    if !parse_v2_response(&read_control_frame(&mut stream)?)
+        .map_err(|_| "attach rejection Hello response was invalid")?
+        .ok
+    {
+        return Err("attach rejection Hello negotiation failed".into());
+    }
+    let request = format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"cf-process-attach-rejection","operation":"AttachSession","body":{{"session_id":"{session_id}","attempt_id":"{attempt_id}","attach_token":"{wrong_token}"}}}}"#
+    );
+    write_control_frame(&mut stream, &request)?;
+    stream
+        .shutdown(Shutdown::Write)
+        .map_err(|error| format!("finish rejected AttachSession request: {error}"))?;
+    let response = parse_v2_response(&read_control_frame(&mut stream)?)
+        .map_err(|_| "attach rejection response was invalid")?;
+    let error = response
+        .error
+        .filter(|_| !response.ok && response.body.is_none())
+        .ok_or("wrong attach credential did not return an operation error")?;
+    if error.operation != "AttachSession"
+        || error.class != "author_actionable"
+        || error.retryable
+        || error.code != "attach_rejected"
+    {
+        return Err("wrong attach credential returned an unexpected typed outcome".into());
+    }
+    let mut extra = [0_u8; 1];
+    if stream
+        .read(&mut extra)
+        .map_err(|error| format!("read rejected AttachSession EOF: {error}"))?
+        != 0
+    {
+        return Err("wrong attach credential delivered workload bytes".into());
+    }
+    if read_process_daemon_sessions(daemon.socket_path())?
+        .matches("OK\tSESSION")
+        .count()
+        != 1
+    {
+        return Err("wrong attach credential changed durable session cardinality".into());
+    }
+    daemon.assert_running()
+}
+
 /// Executes every currently daemon-process-backed public mock scenario.
 ///
 /// # Errors
@@ -581,7 +667,8 @@ pub fn mock_daemon_process_scenarios(
     mock_daemon_process_restart_scenario(root, daemon_binary)?;
     mock_daemon_process_stop_loss_scenario(root, daemon_binary)?;
     mock_daemon_process_attach_scenario(root, daemon_binary)?;
-    mock_daemon_process_attach_reconnect_scenario(root, daemon_binary)
+    mock_daemon_process_attach_reconnect_scenario(root, daemon_binary)?;
+    mock_daemon_process_attach_rejection_scenario(root, daemon_binary)
 }
 
 struct ProcessDaemon {
@@ -1084,6 +1171,11 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
                 format!("fixture {} attach-reconnect scenario: {error}", fixture.id)
             })?;
         }
+        "l1_attach_rejection_scenario" => {
+            validate_attach_rejection_scenario(&bytes).map_err(|error| {
+                format!("fixture {} attach-rejection scenario: {error}", fixture.id)
+            })?;
+        }
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
@@ -1343,6 +1435,19 @@ fn validate_attach_reconnect_scenario(bytes: &[u8]) -> Result<(), &'static str> 
         .ok_or("unexpected attach-reconnect scenario")
 }
 
+fn validate_attach_rejection_scenario(bytes: &[u8]) -> Result<(), &'static str> {
+    let scenario: AttachRejectionScenario =
+        serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    (scenario.schema_version == 1
+        && scenario.scenario == "attach_wrong_token"
+        && scenario.request.operation == "AttachSession"
+        && scenario.request.credential == "wrong_token"
+        && scenario.outcome.error_code == "attach_rejected"
+        && scenario.outcome.workload_bytes == 0)
+        .then_some(())
+        .ok_or("unexpected attach rejection scenario")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -1525,6 +1630,29 @@ struct AttachReconnectOutcome {
     half_close: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachRejectionScenario {
+    schema_version: u16,
+    scenario: String,
+    request: AttachRejectionRequest,
+    outcome: AttachRejectionOutcome,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachRejectionRequest {
+    operation: String,
+    credential: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachRejectionOutcome {
+    error_code: String,
+    workload_bytes: u8,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1538,7 +1666,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 24 })
+            Ok(DecodeOnlyReport { fixture_count: 25 })
         );
     }
 

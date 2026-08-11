@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"attach_wrong_token","request":{"operation":"AttachSession","credential":"wrong_token"},"outcome":{"error_code":"attach_rejected","workload_bytes":0}}
