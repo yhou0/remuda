@@ -32,6 +32,7 @@ pub use session::{
     SessionPhase, SessionRecord, SessionSpec,
 };
 pub use workload::{
+    DurableLaunch, DurableLaunchStatus, DurableWorkload, MAX_RELAY_IDENTITY_BYTES,
     MAX_WORKLOAD_ARGUMENT_BYTES, MAX_WORKLOAD_ARGUMENTS, MAX_WORKLOAD_TOTAL_BYTES, WorkloadSpec,
 };
 pub use workspace::{WorkspacePath, WorkspaceRoot};

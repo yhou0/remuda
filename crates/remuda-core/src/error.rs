@@ -29,6 +29,8 @@ pub enum ValidationError {
     InvalidLaunchDescriptorExpiry,
     /// The guest relay protocol version or descriptor frame bound was unsupported.
     InvalidRelayDescriptor,
+    /// A durable relay identity was empty, oversized, or unsafe for persistence.
+    InvalidRelayIdentity,
     /// An idempotency key was empty, too long, or unsafe for durable storage.
     InvalidIdempotencyKey,
     /// A host-workspace relative path was empty, absolute, or contained an unsafe component.
@@ -61,6 +63,7 @@ impl fmt::Display for ValidationError {
                 formatter.write_str("invalid private launch descriptor expiry")
             }
             Self::InvalidRelayDescriptor => formatter.write_str("invalid guest relay descriptor"),
+            Self::InvalidRelayIdentity => formatter.write_str("invalid durable relay identity"),
             Self::InvalidIdempotencyKey => formatter.write_str("invalid idempotency key"),
             Self::InvalidWorkspacePath => formatter.write_str("invalid relative workspace path"),
             Self::InvalidWorkspaceRoot => formatter.write_str("invalid absolute workspace root"),
