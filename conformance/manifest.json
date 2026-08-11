@@ -59,6 +59,12 @@
       "kind": "decision_mapping",
       "path": "expected/decisions.json",
       "sha256": "610c22a358f0cb752c50a392e68f841445295cb163fe40fd33394bce4053dac0"
+    },
+    {
+      "id": "CF-019-capacity-busy",
+      "kind": "l0_decision_scenario",
+      "path": "scenarios/capacity-busy.json",
+      "sha256": "962407553f18cce459cb436b9d22fd63857f2ae74469301de166dc586a956cd9"
     }
   ]
 }

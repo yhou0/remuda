@@ -55,6 +55,11 @@ terminal workload failure, Stopping, and provider loss. Each entry fixes one req
 one forbidden action; the decode-only driver rejects schema, order, or semantic drift. It is a
 decision fixture, not yet a lifecycle scenario result.
 
+`scenarios/capacity-busy.json` is the first L0 decision scenario. It binds StartSession's exact
+idempotency label to `capacity_busy`, zero additional provider creates, `wait_or_requeue`, and the
+forbidden `fallback_provider` action. The decode-only driver validates the closed schema and every
+one of those facts; mock-daemon execution remains the next evidence layer.
+
 ## Supported scenario corpus
 
 | Scenario | Client requirement | Daemon invariant |

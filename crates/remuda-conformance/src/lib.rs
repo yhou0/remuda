@@ -122,6 +122,8 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
         }
         "decision_mapping" => validate_decision_mapping(&bytes)
             .map_err(|error| format!("fixture {} decision mapping: {error}", fixture.id))?,
+        "l0_decision_scenario" => validate_decision_scenario(&bytes)
+            .map_err(|error| format!("fixture {} decision scenario: {error}", fixture.id))?,
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
@@ -230,6 +232,22 @@ fn validate_decision_mapping(bytes: &[u8]) -> Result<(), &'static str> {
     }
 }
 
+fn validate_decision_scenario(bytes: &[u8]) -> Result<(), &'static str> {
+    let scenario: DecisionScenario = serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    if scenario.schema_version != 1
+        || scenario.scenario != "capacity_busy"
+        || scenario.request.operation != "StartSession"
+        || scenario.request.idempotency_key != "cf-capacity-001"
+        || scenario.outcome.class != "capacity_busy"
+        || scenario.outcome.required_action != "wait_or_requeue"
+        || scenario.outcome.forbidden_action != "fallback_provider"
+        || scenario.outcome.provider_creates != 0
+    {
+        return Err("unexpected capacity-busy scenario");
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -285,6 +303,31 @@ struct Decision {
     forbidden_action: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionScenario {
+    schema_version: u16,
+    scenario: String,
+    request: ScenarioRequest,
+    outcome: ScenarioOutcome,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioRequest {
+    operation: String,
+    idempotency_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioOutcome {
+    class: String,
+    required_action: String,
+    forbidden_action: String,
+    provider_creates: u8,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,7 +339,7 @@ mod tests {
             .nth(2)
             .expect("crate lives under workspace crates directory")
             .join("conformance");
-        assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 8 }));
+        assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 9 }));
     }
 
     #[test]
@@ -314,5 +357,15 @@ mod tests {
             Err("fixture CF-path has an unsafe relative path".into())
         );
         fs::remove_dir_all(root).expect("remove temporary corpus root");
+    }
+
+    #[test]
+    fn decision_scenario_rejects_a_capacity_outcome_that_creates_another_provider() {
+        assert_eq!(
+            validate_decision_scenario(
+                br#"{"schema_version":1,"scenario":"capacity_busy","request":{"operation":"StartSession","idempotency_key":"cf-capacity-001"},"outcome":{"class":"capacity_busy","required_action":"wait_or_requeue","forbidden_action":"fallback_provider","provider_creates":1}}"#,
+            ),
+            Err("unexpected capacity-busy scenario")
+        );
     }
 }

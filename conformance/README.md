@@ -7,8 +7,8 @@ exact four-byte unsigned big-endian payload length followed by those JSON bytes 
 The manifest pins each fixture with SHA-256. Consumers should validate the checksum before parsing,
 compare typed outcomes (never evidence prose), and treat every fixture as non-secret test data.
 This first BASE-03/CF-01 slice freezes Hello negotiation, a declared-workload StartSession request,
-one typed Doctor capacity error, and closed-schema/correlation negatives; the scenario and lifecycle
-corpus are not yet published.
+one typed Doctor capacity error, closed-schema/correlation negatives, and one `capacity_busy`
+decision scenario. The process-level lifecycle corpus is not yet published.
 
 Run the reference decoder from the workspace root:
 
