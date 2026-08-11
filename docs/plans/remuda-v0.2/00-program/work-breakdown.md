@@ -6,6 +6,7 @@ Status: active backlog — current increment R1; LD-01 and LD-02 have L0 impleme
 
 | Task | Progress | Evidence / next boundary |
 |---|---|---|
+| BASE-01 | implemented | Guest-agent failure uses a 2s phase-specific command bound; three consecutive full workspace runs pass while the dedicated 100ms list-timeout negative remains. |
 | LD-01 | implemented | ADR 0003 accepts the fixed relay, 4-byte framing, and 65,536-byte payload cap. |
 | LD-02 | implemented (L0) | `LaunchDescriptor` and `RelayDescriptor` validation/redaction tests pass in `remuda-core`. |
 | LD-03 | implemented (L0) | Closed canonical JSON/base64 codec and exact 4-byte frame reader pass unit coverage. |

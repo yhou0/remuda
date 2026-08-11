@@ -2,6 +2,11 @@
 
 Status: active sequence — current increment R1 (LD-01/LD-02 complete at L0; R1 remains open)
 
+R0 timing checkpoint: BASE-01 is implemented. The fake guest-agent failure uses a phase-specific
+2-second command bound, while the dedicated 100ms `list` timeout test retains control-command
+timeout coverage. Three consecutive full workspace runs passed on 2026-08-11; R0 fixture freeze
+and CI receipt work remain tracked separately.
+
 ## Increment model
 
 The program advances through evidence-gated increments. Estimates are intentionally omitted: a

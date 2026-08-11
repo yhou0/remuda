@@ -347,7 +347,7 @@ fn public_daemon_compensates_when_tart_guest_agent_never_becomes_ready() {
     let mut daemon = DaemonProcess::start_tart_with_command_timeout(
         "tart-guest-agent-failure",
         &fake.binary,
-        1_000,
+        2_000,
     )
     .expect("fake Tart daemon");
 
