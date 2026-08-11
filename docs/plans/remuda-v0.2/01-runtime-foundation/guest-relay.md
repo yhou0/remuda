@@ -127,7 +127,8 @@ After daemon restart:
    owner-private root/socket and one directly spawned declared argv are retained per session;
    identical bootstrap returns the original PID and conflicting identity is rejected. Its
    no-side-effect inspection now returns the exact session, attempt, relay identity, and phase
-   derived from that accepted descriptor.
+   derived from that accepted descriptor. An observed child exit enters `Failed` and rejects both
+   a later attachment and an in-place rebootstrap for the immutable descriptor.
 3. provider fake-executable composition. **Implemented at host/fake-Tart L2 for attach admission:**
    declared attachment executes only the fixed relay `attach` entrypoint, sends the bounded private
    proof, requires its exact acknowledgement before exposing a byte bridge, and never re-executes
@@ -160,8 +161,9 @@ permissions, symlinks, and secret scans.
 - L0: `cargo test -p remuda-core relay` covers GR-001/GR-002's declared and undeclared
   transitions. See the [state-model receipt](../../../evaluation-receipts/2026-08-11-gr01-relay-state-l0.md).
 - L2: `cargo test -p remudad local_relay` covers the single-child fixture, exact duplicate and
-  conflict outcomes, no-side-effect inspection, owner-only directory/socket modes, and root-path
-  refusal. See the [local-fixture receipt](../../../evaluation-receipts/2026-08-11-gr02-local-relay-l2.md).
+  conflict outcomes, no-side-effect inspection, terminal child-exit refusal, owner-only
+  directory/socket modes, and root-path refusal. See the
+  [local-fixture receipt](../../../evaluation-receipts/2026-08-11-gr02-local-relay-l2.md).
 - L2: the same fixture covers exact-attempt attachment, busy rejection, detach, and reconnect to
   the original PID plus binary `cat` echo across reconnect. It rejects a wrong private bearer
   without consuming the sequential attachment slot; see the

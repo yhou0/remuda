@@ -10,8 +10,8 @@ LD-05 has host/fake-Tart L2 evidence for both bootstrap and fixed-entrypoint att
 guest implementation and L3 physical proof remain open.
 GR-01's pure one-workload relay state model is also implemented at L0; it is the required basis
 for replacing the legacy per-attach workload launch. GR-02's local Unix-socket fixture now has L2
-single-child and duplicate-bootstrap evidence; GR-03 adds L2 sequential attach/reconnect ownership
-evidence. Declared Tart attachment now enters only the fixed relay rather than re-executing
+single-child, duplicate-bootstrap, and terminal-child-exit refusal evidence; GR-03 adds L2
+sequential attach/reconnect ownership evidence. Declared Tart attachment now enters only the fixed relay rather than re-executing
 workload argv; persistent endpoint byte bridging and production integration remain open. DS-01/DS-02 now have L1
 v6-store evidence: durable launch facts and exact declared argv round-trip, v1-v5 records retain
 legacy semantics, and a v5 fingerprint that declares a workload fails closed rather than being

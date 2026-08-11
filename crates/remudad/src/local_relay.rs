@@ -41,6 +41,8 @@ pub(crate) enum LocalRelayError {
     AttachBusy,
     /// The private bearer does not match the bootstrapped descriptor verifier.
     Unauthorized,
+    /// The bootstrapped workload already exited and cannot be attached or relaunched in-place.
+    ChildExited,
     /// A private root or per-session path already existed or was unsafe.
     UnsafePrivatePath,
     /// The socket or declared workload child could not be created.
@@ -54,6 +56,7 @@ impl fmt::Display for LocalRelayError {
             Self::NotFound => "guest relay session identity does not exist",
             Self::AttachBusy => "guest relay already has an attached caller",
             Self::Unauthorized => "guest relay attach bearer is not authorized",
+            Self::ChildExited => "guest relay workload already exited",
             Self::UnsafePrivatePath => "guest relay private path is unsafe",
             Self::Infrastructure => "guest relay fixture infrastructure failed",
         })
@@ -109,8 +112,12 @@ impl LocalRelayFixture {
         descriptor: LaunchDescriptor,
     ) -> Result<LocalRelayBootstrapResult, LocalRelayError> {
         let session_id = descriptor.session_id().clone();
-        if let Some(entry) = self.entries.get(&session_id) {
+        if let Some(entry) = self.entries.get_mut(&session_id) {
             return if entry.descriptor == descriptor {
+                refresh_child_phase(entry)?;
+                if entry.phase == GuestRelayPhase::Failed {
+                    return Err(LocalRelayError::ChildExited);
+                }
                 Ok(LocalRelayBootstrapResult::Existing {
                     child_pid: entry.child.id(),
                 })
@@ -164,7 +171,7 @@ impl LocalRelayFixture {
         {
             drop(listener);
             let _ = fs::remove_dir_all(&directory);
-            return Err(LocalRelayError::Infrastructure);
+            return Err(LocalRelayError::ChildExited);
         }
         let child_pid = child.id();
         let attachment = Arc::new(Mutex::new(None));
@@ -202,13 +209,7 @@ impl LocalRelayFixture {
             .entries
             .get_mut(session_id)
             .ok_or(LocalRelayError::NotFound)?;
-        match entry.child.try_wait() {
-            Ok(Some(_)) => {
-                entry.phase = GuestRelayPhase::Failed;
-            }
-            Ok(None) => {}
-            Err(_) => return Err(LocalRelayError::Infrastructure),
-        }
+        refresh_child_phase(entry)?;
         Ok(RelayInspection {
             session_id: entry.descriptor.session_id().clone(),
             attempt_id: entry.descriptor.attempt_id().clone(),
@@ -234,19 +235,14 @@ impl LocalRelayFixture {
         if !entry.descriptor.attach_token_hash().matches(attach_token) {
             return Err(LocalRelayError::Unauthorized);
         }
+        refresh_child_phase(entry)?;
+        if entry.phase == GuestRelayPhase::Failed {
+            return Err(LocalRelayError::ChildExited);
+        }
         if entry.phase == GuestRelayPhase::Attached {
             return Err(LocalRelayError::AttachBusy);
         }
         if entry.phase != GuestRelayPhase::Ready {
-            return Err(LocalRelayError::Infrastructure);
-        }
-        if entry
-            .child
-            .try_wait()
-            .map_err(|_| LocalRelayError::Infrastructure)?
-            .is_some()
-        {
-            entry.phase = GuestRelayPhase::Failed;
             return Err(LocalRelayError::Infrastructure);
         }
         let (client, relay) = UnixStream::pair().map_err(|_| LocalRelayError::Infrastructure)?;
@@ -322,6 +318,15 @@ impl LocalRelayFixture {
         drop(entry.listener);
         Ok(())
     }
+}
+
+fn refresh_child_phase(entry: &mut LocalRelayEntry) -> Result<(), LocalRelayError> {
+    match entry.child.try_wait() {
+        Ok(Some(_)) => entry.phase = GuestRelayPhase::Failed,
+        Ok(None) => {}
+        Err(_) => return Err(LocalRelayError::Infrastructure),
+    }
+    Ok(())
 }
 
 fn spawn_input_bridge(
@@ -633,6 +638,55 @@ mod tests {
             .read_exact(&mut second_echo)
             .expect("read second echo");
         assert_eq!(second_echo, *b"two\xff");
+    }
+
+    #[test]
+    fn exited_child_becomes_terminal_without_a_second_bootstrap_or_attachment() {
+        let mut fixture = LocalRelayFixture::new(fixture_root()).expect("private fixture root");
+        let descriptor = descriptor(
+            "att-local-exit",
+            vec!["/bin/sh".into(), "-c".into(), "read line; exit 17".into()],
+        );
+        fixture
+            .bootstrap(descriptor.clone())
+            .expect("workload waits for input");
+        let mut attachment = fixture
+            .attach(
+                descriptor.session_id(),
+                descriptor.attempt_id(),
+                &attach_token(),
+            )
+            .expect("attach waiting workload");
+        attachment
+            .stream
+            .write_all(b"exit\n")
+            .expect("send workload exit input");
+
+        let phase = (0..100)
+            .find_map(|_| {
+                let phase = fixture.inspect(descriptor.session_id());
+                if phase == Some(GuestRelayPhase::Failed) {
+                    Some(phase)
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                    None
+                }
+            })
+            .expect("workload exit is observed as terminal");
+        assert_eq!(phase, Some(GuestRelayPhase::Failed));
+        assert_eq!(
+            fixture.bootstrap(descriptor.clone()),
+            Err(LocalRelayError::ChildExited),
+            "an exited immutable descriptor must not start a replacement child"
+        );
+        assert!(matches!(
+            fixture.attach(
+                descriptor.session_id(),
+                descriptor.attempt_id(),
+                &attach_token(),
+            ),
+            Err(LocalRelayError::ChildExited)
+        ));
     }
 
     #[test]
