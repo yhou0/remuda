@@ -1,6 +1,7 @@
 use remuda_wire::{
     MAX_FRAME_BYTES, MAX_V2_ATTACH_FRAME_BYTES, MAX_V2_CONTROL_REQUEST_BYTES,
-    MAX_V2_CONTROL_RESPONSE_BYTES, Request, encode_request,
+    MAX_V2_CONTROL_RESPONSE_BYTES, Request, V2Response, V2ResponseError, encode_request,
+    parse_v2_response, validate_v2_response_request_id,
 };
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
@@ -42,10 +43,10 @@ pub fn call_v2(
         .shutdown(std::net::Shutdown::Write)
         .map_err(|error| io_error(&error))?;
     let response = read_v2_response(&mut stream)?;
-    validate_v2_response(&response, request_id)?;
+    let parsed = validate_v2_response(&response, request_id)?;
     print_v2_response(&response)?;
-    if response.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Err(v2_operation_failure(operation, &response));
+    if !parsed.ok {
+        return Err(v2_operation_failure(operation, &parsed));
     }
     Ok(())
 }
@@ -76,10 +77,10 @@ pub fn attach(
         }),
     )?;
     let response = read_v2_response(&mut stream)?;
-    validate_v2_response(&response, request_id)?;
-    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+    let parsed = validate_v2_response(&response, request_id)?;
+    if !parsed.ok {
         print_v2_response(&response)?;
-        return Err(v2_operation_failure("AttachSession", &response));
+        return Err(v2_operation_failure("AttachSession", &parsed));
     }
     eprintln!("AttachSession ready for {session_id}");
 
@@ -194,8 +195,8 @@ fn negotiate_v2(stream: &mut UnixStream) -> Result<(), String> {
         }),
     )?;
     let response = read_v2_response(stream)?;
-    validate_v2_response(&response, "cli-hello")?;
-    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+    let parsed = validate_v2_response(&response, "cli-hello")?;
+    if !parsed.ok {
         return Err(format!(
             "v2 Hello negotiation failed: {}",
             pretty_json(&response)?
@@ -204,32 +205,27 @@ fn negotiate_v2(stream: &mut UnixStream) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_v2_response(response: &Value, expected_request_id: &str) -> Result<(), String> {
-    let version = response.get("protocol");
-    if version
-        .and_then(|value| value.get("major"))
-        .and_then(Value::as_u64)
-        != Some(2)
-        || version
-            .and_then(|value| value.get("minor"))
-            .and_then(Value::as_u64)
-            != Some(0)
-    {
-        return Err("daemon returned an incompatible v2 response version".into());
-    }
-    match response.get("request_id").and_then(Value::as_str) {
-        Some(request_id) if request_id == expected_request_id => {}
-        Some(request_id) => {
-            return Err(format!(
-                "daemon returned unexpected v2 response request_id {request_id}"
-            ));
+fn validate_v2_response(response: &Value, expected_request_id: &str) -> Result<V2Response, String> {
+    let payload = serde_json::to_vec(response)
+        .map_err(|error| format!("encode v2 response for validation: {error}"))?;
+    let parsed = parse_v2_response(&payload).map_err(|error| match error {
+        V2ResponseError::ProtocolIncompatible => {
+            "daemon returned an incompatible v2 response version".to_owned()
         }
-        None => return Err("daemon omitted the v2 response request_id".into()),
-    }
-    if response.get("ok").and_then(Value::as_bool).is_none() {
-        return Err("daemon omitted the v2 response success flag".into());
-    }
-    Ok(())
+        V2ResponseError::InvalidFrameLength
+        | V2ResponseError::MalformedResponse
+        | V2ResponseError::RequestIdMismatch => {
+            "daemon returned a malformed v2 response".to_owned()
+        }
+    })?;
+    validate_v2_response_request_id(&parsed, expected_request_id).map_err(|error| match error {
+        V2ResponseError::RequestIdMismatch => format!(
+            "daemon returned unexpected v2 response request_id {}",
+            parsed.request_id
+        ),
+        _ => "daemon returned a malformed v2 response".to_owned(),
+    })?;
+    Ok(parsed)
 }
 
 fn write_v2_request(
@@ -284,16 +280,14 @@ fn pretty_json(value: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(value).map_err(|error| format!("format v2 response JSON: {error}"))
 }
 
-fn v2_operation_failure(operation: &str, response: &Value) -> String {
-    let error = response.get("error").and_then(Value::as_object);
-    let code = error
-        .and_then(|error| error.get("code"))
-        .and_then(Value::as_str)
-        .unwrap_or("unknown_error");
-    let evidence = error
-        .and_then(|error| error.get("evidence"))
-        .and_then(Value::as_str)
-        .unwrap_or("daemon returned an unsuccessful v2 response without typed evidence");
+fn v2_operation_failure(operation: &str, response: &V2Response) -> String {
+    let (code, evidence) = response.error.as_ref().map_or(
+        (
+            "unknown_error",
+            "daemon returned an unsuccessful v2 response without typed evidence",
+        ),
+        |error| (error.code.as_str(), error.evidence.as_str()),
+    );
     format!("v2 {operation} failed: {code}: {evidence}")
 }
 
@@ -511,7 +505,7 @@ mod tests {
             assert!(read_frame(&mut stream).contains(r#""operation":"Doctor""#));
             stream
                 .write_all(&frame(
-                    r#"{"protocol":{"major":2,"minor":0},"request_id":"req-doctor-error","ok":false,"body":null,"error":{"code":"capacity_busy","evidence":"host-local session capacity is exhausted"}}"#,
+                    r#"{"protocol":{"major":2,"minor":0},"request_id":"req-doctor-error","ok":false,"body":null,"error":{"operation":"Doctor","phase":"admission","class":"capacity_busy","retryable":false,"causation_id":"wire","code":"capacity_busy","evidence":"host-local session capacity is exhausted"}}"#,
                 ))
                 .expect("write typed operation error");
         });

@@ -6,6 +6,7 @@
   response-correlation negatives. The manifest pins SHA-256 values and expected typed outcomes.
 - Commands/results:
   - `cargo test -p remuda-wire --test conformance_fixtures --no-fail-fast` passed (4 tests).
+  - `cargo test -p remuda client --no-fail-fast` passed (7 focused client tests).
   - `cargo clippy --workspace --all-targets -- -D warnings` passed.
   - `cargo test --workspace --no-fail-fast` passed (201 tests across 22 suites).
 - Evidence: `hello-v2.json` has SHA-256
@@ -15,5 +16,8 @@
   `malformed_request` error. The response mismatch fixture has SHA-256
   `d5028227ba363c38aeb25f5a8816bf069ba13b1c4d68b4e004dcf09d448d2bd4` and produces the structural
   `request_id_mismatch` error without relying on evidence prose.
+- Evidence: the reference Rust client validates Hello, ordinary operation, and AttachSession
+  response envelopes through the same public parser; its typed-error fixture carries every
+  required closed-schema field.
 - Not covered: additional operations/responses, truncation/oversize cases,
   attach binary data, lifecycle scenarios, a process-level driver, or independent-client evidence.
