@@ -1073,13 +1073,14 @@ esac
             .expect("create physical workload fixture");
         assert!(created.relay_ready);
         let launch = declared_launch(workload_spec.workload.clone().expect("declared workload"));
+        let token = remuda_core::AttachToken::from_random_bytes([25; 32]);
 
         let attachment = provider
             .attach(
                 &session_id(),
                 &AttemptId::parse("att-fake-tart").expect("valid attempt"),
                 Some(&launch),
-                &attach_token(),
+                &token,
             )
             .expect("exact readiness acknowledgement opens the stream");
         let mut input = attachment.stream.try_clone().expect("clone stream");
@@ -1096,9 +1097,14 @@ esac
         provider
             .destroy(&session_id())
             .expect("cleanup workload fixture");
-        assert!(fake.calls().contains(
+        let calls = fake.calls();
+        assert!(calls.contains(
             "exec\n-i\nremuda-ses_fake_tart\n/usr/local/libexec/remuda-relay\nattach\n--\n"
         ));
+        assert!(
+            !calls.contains(token.as_str()),
+            "private raw attach bearer must never enter the Tart argv log"
+        );
     }
 
     #[test]

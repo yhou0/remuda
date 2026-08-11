@@ -16,7 +16,8 @@
 - Evidence: private-frame tests cover canonical parsing, 4,096-byte rejection, exact
   session/attempt verifier checks, bearer redaction, application-byte boundary preservation, and
   acknowledgement mismatch refusal. Fake-Tart tests prove fixed-entrypoint argv, exact attach
-  acknowledgement gating, and bridge echo without re-executing workload argv.
+  acknowledgement gating, bridge echo without re-executing workload argv, and absence of a seeded
+  raw bearer from the recorded Tart argv.
 - Not covered: production guest relay parsing or SHA-256 bearer verification, a persistent guest
   relay endpoint, concurrent-attach refusal in Tart, daemon-restart reattachment, failure-retry
   cleanup, or physical-image evidence.
