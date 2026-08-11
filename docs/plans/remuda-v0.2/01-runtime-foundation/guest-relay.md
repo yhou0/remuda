@@ -1,6 +1,7 @@
 # Guest single-workload relay plan
 
-Status: active — GR-01 state model implemented at L0; GR-02 through GR-05 remain planned
+Status: active — GR-01 implemented at L0 and GR-02 fixture implemented at L2; GR-03 through
+GR-05 remain planned
 
 ## User guarantee
 
@@ -119,7 +120,9 @@ After daemon restart:
 1. relay protocol/state model and pure transition tests. **Implemented at L0:**
    [ADR 0004](../../../adr/0004-guest-relay-single-workload-state-machine.md) and
    `GuestRelayPhase` define every allowed transition and reject every undeclared edge.
-2. local Unix-socket relay fixture with deterministic child;
+2. local Unix-socket relay fixture with deterministic child. **Implemented at L2:** one
+   owner-private root/socket and one directly spawned declared argv are retained per session;
+   identical bootstrap returns the original PID and conflicting identity is rejected.
 3. provider fake-executable composition;
 4. durable inspect and restart reconciliation;
 5. Tart image integration;
@@ -135,8 +138,12 @@ permissions, symlinks, and secret scans.
 
 - L0: `cargo test -p remuda-core relay` covers GR-001/GR-002's declared and undeclared
   transitions. See the [state-model receipt](../../../evaluation-receipts/2026-08-11-gr01-relay-state-l0.md).
-- Not yet claimed: a child process, Unix socket permissions, duplicate-bootstrap handling,
-  attachment, reconnect, inspection, cleanup, or physical behavior.
+- L2: `cargo test -p remudad local_relay` covers the single-child fixture, exact duplicate and
+  conflict outcomes, no-side-effect inspection, owner-only directory/socket modes, and root-path
+  refusal. See the [local-fixture receipt](../../../evaluation-receipts/2026-08-11-gr02-local-relay-l2.md).
+- Not yet claimed: a production guest relay, attachment bridge, reconnect, daemon restart
+  reconciliation, symlink/owner mutation detection, bounded output, cleanup retry, or physical
+  behavior.
 
 ## Acceptance gate
 

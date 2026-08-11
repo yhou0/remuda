@@ -4,6 +4,7 @@
 
 mod daemon;
 mod launch_descriptor;
+mod local_relay;
 mod mock;
 mod relay_bootstrap;
 mod server;

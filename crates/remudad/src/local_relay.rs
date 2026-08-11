@@ -1,0 +1,301 @@
+//! Deterministic local fixture for the guest relay's one-workload ownership rules.
+//!
+//! The fixture is not a production host fallback. It lets the daemon crate prove the local
+//! Unix-socket and child-count invariants before the same protocol is baked into the Tart image.
+
+#![allow(dead_code)] // GR-02 fixture is composed by Tart only after GR-03/GR-04 are ready.
+
+use remuda_core::{GuestRelayPhase, LaunchDescriptor, SessionId};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+/// The outcome of a bootstrap request for one immutable session identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LocalRelayBootstrapResult {
+    /// The fixture created its only child and socket for the identity.
+    Started { child_pid: u32 },
+    /// The exact descriptor already owns the existing child and socket.
+    Existing { child_pid: u32 },
+}
+
+/// A fail-closed local relay-fixture failure without descriptor or bootstrap contents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LocalRelayError {
+    /// A different immutable descriptor attempted to reuse a session identity.
+    Conflict,
+    /// A private root or per-session path already existed or was unsafe.
+    UnsafePrivatePath,
+    /// The socket or declared workload child could not be created.
+    Infrastructure,
+}
+
+impl fmt::Display for LocalRelayError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Conflict => "guest relay bootstrap conflicts with the existing session identity",
+            Self::UnsafePrivatePath => "guest relay private path is unsafe",
+            Self::Infrastructure => "guest relay fixture infrastructure failed",
+        })
+    }
+}
+
+impl std::error::Error for LocalRelayError {}
+
+/// Local owner of the fixture's private root and relay records.
+pub(crate) struct LocalRelayFixture {
+    root: PathBuf,
+    entries: BTreeMap<SessionId, LocalRelayEntry>,
+}
+
+struct LocalRelayEntry {
+    descriptor: LaunchDescriptor,
+    phase: GuestRelayPhase,
+    child: Child,
+    listener: UnixListener,
+    directory: PathBuf,
+}
+
+impl LocalRelayFixture {
+    /// Creates a new owner-private fixture root. The target must not already exist.
+    pub(crate) fn new(root: PathBuf) -> Result<Self, LocalRelayError> {
+        match fs::symlink_metadata(&root) {
+            Ok(_) => return Err(LocalRelayError::UnsafePrivatePath),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(LocalRelayError::Infrastructure),
+        }
+        fs::create_dir_all(&root).map_err(|_| LocalRelayError::Infrastructure)?;
+        set_mode(&root, 0o700)?;
+        Ok(Self {
+            root,
+            entries: BTreeMap::new(),
+        })
+    }
+
+    /// Starts exactly one declared child for a new identity, or returns its existing child.
+    pub(crate) fn bootstrap(
+        &mut self,
+        descriptor: LaunchDescriptor,
+    ) -> Result<LocalRelayBootstrapResult, LocalRelayError> {
+        let session_id = descriptor.session_id().clone();
+        if let Some(entry) = self.entries.get(&session_id) {
+            return if entry.descriptor == descriptor {
+                Ok(LocalRelayBootstrapResult::Existing {
+                    child_pid: entry.child.id(),
+                })
+            } else {
+                Err(LocalRelayError::Conflict)
+            };
+        }
+
+        let directory = self.root.join(session_id.as_str());
+        create_private_directory(&directory)?;
+        let socket_path = directory.join("relay.sock");
+        let Ok(listener) = UnixListener::bind(&socket_path) else {
+            let _ = fs::remove_dir_all(&directory);
+            return Err(LocalRelayError::Infrastructure);
+        };
+        if let Err(error) = set_mode(&socket_path, 0o600) {
+            drop(listener);
+            let _ = fs::remove_dir_all(&directory);
+            return Err(error);
+        }
+        let workload = descriptor.workload().argv();
+        let Ok(mut child) = Command::new(&workload[0])
+            .args(&workload[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            drop(listener);
+            let _ = fs::remove_dir_all(&directory);
+            return Err(LocalRelayError::Infrastructure);
+        };
+        if child
+            .try_wait()
+            .map_err(|_| LocalRelayError::Infrastructure)?
+            .is_some()
+        {
+            drop(listener);
+            let _ = fs::remove_dir_all(&directory);
+            return Err(LocalRelayError::Infrastructure);
+        }
+        let child_pid = child.id();
+        self.entries.insert(
+            session_id,
+            LocalRelayEntry {
+                descriptor,
+                phase: GuestRelayPhase::Ready,
+                child,
+                listener,
+                directory,
+            },
+        );
+        Ok(LocalRelayBootstrapResult::Started { child_pid })
+    }
+
+    /// Returns state without creating a child, socket, or other side effect.
+    #[must_use]
+    pub(crate) fn inspect(&mut self, session_id: &SessionId) -> Option<GuestRelayPhase> {
+        let entry = self.entries.get_mut(session_id)?;
+        match entry.child.try_wait() {
+            Ok(Some(_)) => {
+                entry.phase = GuestRelayPhase::Failed;
+                Some(GuestRelayPhase::Failed)
+            }
+            Ok(None) | Err(_) => Some(entry.phase),
+        }
+    }
+
+    /// Removes the known child and all private fixture state for one identity.
+    pub(crate) fn stop(&mut self, session_id: &SessionId) -> Result<(), LocalRelayError> {
+        let Some(mut entry) = self.entries.remove(session_id) else {
+            return Ok(());
+        };
+        entry.phase = GuestRelayPhase::Stopping;
+        match entry.child.try_wait() {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                entry
+                    .child
+                    .kill()
+                    .map_err(|_| LocalRelayError::Infrastructure)?;
+                entry
+                    .child
+                    .wait()
+                    .map_err(|_| LocalRelayError::Infrastructure)?;
+            }
+            Err(_) => return Err(LocalRelayError::Infrastructure),
+        }
+        drop(entry.listener);
+        fs::remove_dir_all(&entry.directory).map_err(|_| LocalRelayError::Infrastructure)
+    }
+}
+
+impl Drop for LocalRelayFixture {
+    fn drop(&mut self) {
+        let sessions = self.entries.keys().cloned().collect::<Vec<_>>();
+        for session_id in sessions {
+            let _ = self.stop(&session_id);
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn create_private_directory(path: &Path) -> Result<(), LocalRelayError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => return Err(LocalRelayError::UnsafePrivatePath),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(LocalRelayError::Infrastructure),
+    }
+    fs::create_dir(path).map_err(|_| LocalRelayError::Infrastructure)?;
+    set_mode(path, 0o700)
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), LocalRelayError> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|_| LocalRelayError::Infrastructure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remuda_core::{
+        AbsoluteGuestPath, AttemptId, LAUNCH_DESCRIPTOR_VERSION_V1, LaunchDescriptor,
+        RelayDescriptor, WorkloadSpec,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn fixture_root() -> PathBuf {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        PathBuf::from("/private/tmp")
+            .join(format!("remuda-relay-{}-{sequence}", std::process::id()))
+    }
+
+    fn descriptor(attempt: &str, argv: Vec<String>) -> LaunchDescriptor {
+        LaunchDescriptor::new(
+            LAUNCH_DESCRIPTOR_VERSION_V1,
+            SessionId::parse("ses_local_relay").expect("valid session"),
+            AttemptId::parse(attempt).expect("valid attempt"),
+            "ghcr.io/example/macos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            10,
+            30,
+            AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
+            WorkloadSpec::new(argv).expect("valid workload"),
+            None,
+            RelayDescriptor::v1(),
+        )
+        .expect("valid descriptor")
+    }
+
+    #[test]
+    fn identical_bootstrap_starts_one_child_and_inspect_has_no_start_side_effect() {
+        let mut fixture = LocalRelayFixture::new(fixture_root()).expect("private fixture root");
+        let descriptor = descriptor("att-local-relay", vec!["/bin/sleep".into(), "60".into()]);
+        let started = fixture
+            .bootstrap(descriptor.clone())
+            .expect("first bootstrap starts child");
+        let LocalRelayBootstrapResult::Started { child_pid } = started else {
+            panic!("first bootstrap must start a child");
+        };
+        assert_eq!(
+            fixture.inspect(descriptor.session_id()),
+            Some(GuestRelayPhase::Ready)
+        );
+        assert_eq!(
+            fixture.bootstrap(descriptor).expect("identical bootstrap"),
+            LocalRelayBootstrapResult::Existing { child_pid }
+        );
+    }
+
+    #[test]
+    fn conflicting_bootstrap_preserves_the_original_child_and_private_modes_are_owner_only() {
+        let root = fixture_root();
+        let mut fixture = LocalRelayFixture::new(root.clone()).expect("private fixture root");
+        let original = descriptor("att-local-relay", vec!["/bin/sleep".into(), "60".into()]);
+        let LocalRelayBootstrapResult::Started { child_pid } = fixture
+            .bootstrap(original.clone())
+            .expect("original bootstrap")
+        else {
+            panic!("original bootstrap starts child");
+        };
+        let conflict = descriptor("att-conflict", vec!["/bin/sleep".into(), "60".into()]);
+        assert_eq!(fixture.bootstrap(conflict), Err(LocalRelayError::Conflict));
+        assert_eq!(
+            fixture
+                .bootstrap(original.clone())
+                .expect("original remains"),
+            LocalRelayBootstrapResult::Existing { child_pid }
+        );
+        let session_directory = root.join(original.session_id().as_str());
+        let directory_mode = fs::metadata(&session_directory)
+            .expect("session directory metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let socket_mode = fs::metadata(session_directory.join("relay.sock"))
+            .expect("socket metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(directory_mode, 0o700);
+        assert_eq!(socket_mode, 0o600);
+    }
+
+    #[test]
+    fn existing_or_symlinked_private_paths_fail_closed() {
+        let root = fixture_root();
+        fs::create_dir(&root).expect("precreate unsafe root");
+        assert!(matches!(
+            LocalRelayFixture::new(root),
+            Err(LocalRelayError::UnsafePrivatePath)
+        ));
+    }
+}

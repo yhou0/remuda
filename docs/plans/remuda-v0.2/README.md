@@ -8,7 +8,8 @@ Current checkpoint: R1 private launch descriptor. LD-01 (ADR), LD-02 (core valid
 LD-03 (private canonical codec/framing), and LD-04 (diagnostic redaction) are implemented; the
 LD-05 fake relay boundary has L2 evidence, while Tart composition and L3 proof remain open.
 GR-01's pure one-workload relay state model is also implemented at L0; it is the required basis
-for replacing the legacy per-attach workload launch.
+for replacing the legacy per-attach workload launch. GR-02's local Unix-socket fixture now has L2
+single-child and duplicate-bootstrap evidence; production attach/reconnect remains open.
 
 ## Purpose
 
