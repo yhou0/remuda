@@ -148,13 +148,13 @@
       "sha256": "778a415298846783b0a5cdec858c69a4e104b5d4a9122472ac6bfba200103adb"
     },
     {
-      "id": "CF-015-attach-wrong-token",
+      "id": "CF-006-attach-wrong-token",
       "kind": "l1_attach_rejection_scenario",
       "path": "scenarios/attach-wrong-token.json",
       "sha256": "83c9c23a6e4ed5a237dfc5c9ff183a9842f98290c4bfeeb40255b5a5656d2ec2"
     },
     {
-      "id": "CF-015-attach-wrong-attempt",
+      "id": "CF-006-attach-wrong-attempt",
       "kind": "l1_attach_identity_rejection_scenario",
       "path": "scenarios/attach-wrong-attempt.json",
       "sha256": "b025f839d186aeb6a2ba2123eda693adce9bf6eb627ac6435daf06b4e7611ff1"

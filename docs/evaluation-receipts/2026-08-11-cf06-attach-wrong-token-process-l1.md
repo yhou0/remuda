@@ -1,4 +1,4 @@
-# CF-015 L1: wrong attach credential process receipt
+# CF-006 L1: wrong attach credential process receipt
 
 - Date: 2026-08-11
 - Scope: public `AttachSession` rejection through a separately spawned Mock daemon; no Tart,

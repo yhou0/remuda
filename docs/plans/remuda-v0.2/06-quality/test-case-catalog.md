@@ -151,7 +151,7 @@ negative/mutation demonstration.
 | CF-003 | L0/L1 | missing required capability | reject before admission | yes |
 | CF-004 | L0 | unknown fields and nesting/frame limits | bounded typed rejection | yes |
 | CF-005 | L1 | response request-ID mismatch/trailing frame | client rejects | yes |
-| CF-006 | L1 | attach binary/half-close fixtures | exact semantics | no |
+| CF-006 | L1 | attach binary/half-close plus wrong token/attempt identity | exact semantics; typed rejection before workload bytes | no |
 | CF-007 | L1 | typed errors compared structurally | no log-text dependency | yes |
 | CF-008 | L1 | identical response-loss replay | original session | yes |
 | CF-009 | L1 | exact lookup zero result | explicit absence | no |
