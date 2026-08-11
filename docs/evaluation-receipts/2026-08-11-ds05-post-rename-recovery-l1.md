@@ -11,9 +11,11 @@
   - `cargo test -p remudad reopened_file_ --no-fail-fast` passed (2 focused tests).
   - `cargo test -p remudad reopened_file_stopping_record_after_provider_deletion --no-fail-fast`
     passed (1 focused test).
+  - `cargo test -p remudad reopened_file_committed_destroyed --no-fail-fast` passed (1 focused
+    test).
   - `cargo test -p remudad store::file --no-fail-fast` passed (23 focused tests).
   - `cargo clippy --workspace --all-targets -- -D warnings` passed.
-  - `cargo test --workspace --no-fail-fast` passed (196 tests across 21 suites).
+  - `cargo test --workspace --no-fail-fast` passed (197 tests across 21 suites).
 - Evidence: a failure before temporary-file creation leaves the Accepted record authoritative and
   leaves no `sessions.v6.tmp`; reopening reads that exact Accepted record.
 - Evidence: an Accepted record is written, its Provisioning replacement hits the injected
@@ -30,12 +32,14 @@
   resumes cleanup; both finish `Destroyed`.
 - Evidence: an actual file-backed `Stopping` record whose provider resource was deleted before the
   terminal save uses provider absence as cleanup proof on reopen and writes `Destroyed`.
+- Evidence: an actual `FileSessionStore` commits `Destroyed` after provider deletion and then
+  reports an injected error; reopening retains that terminal record and does not repeat cleanup.
 - Evidence: a separate daemon/store double commits `Booting` then returns an error; the daemon
   destroys its created provider resource and durably records `Destroyed`.
 - Evidence: a committed `Stopping` error leaves the resource intact for the failing caller, and a
   fresh daemon observes that durable cleanup intent plus provider presence, then destroys it.
 - Evidence: a committed `Destroyed` error occurs after provider deletion; a fresh daemon retains
   the terminal record and does not repeat cleanup.
-- Not covered: operating-system file/directory-sync fault injection, daemon committed-Destroyed
-  non-memory error injection, multiple writers, relay restart reconciliation, or
+- Not covered: operating-system file/directory-sync fault injection, multiple writers, relay
+  restart reconciliation, or
   physical host crash evidence.

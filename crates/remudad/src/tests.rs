@@ -1180,6 +1180,86 @@ fn reopened_file_stopping_record_after_provider_deletion_becomes_destroyed() {
 }
 
 #[derive(Clone)]
+struct CommitThenFailDestroyedFileStore {
+    inner: Arc<FileSessionStore>,
+    fail_destroyed_once: Arc<AtomicBool>,
+}
+
+impl SessionStore for CommitThenFailDestroyedFileStore {
+    fn all(&self) -> Result<Vec<remuda_core::SessionRecord>, StoreError> {
+        self.inner.all()
+    }
+
+    fn insert(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.inner.insert(record)
+    }
+
+    fn save(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.inner.save(record.clone())?;
+        if record.phase == SessionPhase::Destroyed
+            && self.fail_destroyed_once.swap(false, Ordering::SeqCst)
+        {
+            return Err(StoreError(
+                "injected post-commit file-store failure while persisting Destroyed".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn reopened_file_committed_destroyed_error_remains_terminal_without_repeated_cleanup() {
+    let state_dir = env::temp_dir().join(format!(
+        "remuda-post-commit-file-destroyed-{}",
+        SessionId::new()
+    ));
+    let backing = Arc::new(FileSessionStore::open(&state_dir).expect("open file store"));
+    let store = CommitThenFailDestroyedFileStore {
+        inner: Arc::clone(&backing),
+        fail_destroyed_once: Arc::new(AtomicBool::new(true)),
+    };
+    let provider = MockProvider::default();
+    let first = Daemon::new(provider.clone(), store, 1);
+    let record = first
+        .request(&spec(), "post-commit-file-destroyed-start")
+        .value
+        .expect("start provider resource");
+
+    let stop = first.stop_and_destroy(&record.id, "post-commit-file-destroyed-stop");
+
+    assert_eq!(stop.failure, Some(FailureClass::TransientInfrastructure));
+    assert!(
+        provider
+            .list()
+            .expect("provider was deleted once")
+            .is_empty()
+    );
+    assert_eq!(
+        backing.all().expect("read committed terminal record")[0].phase,
+        SessionPhase::Destroyed
+    );
+    drop(first);
+    drop(backing);
+
+    let reopened_store = FileSessionStore::open(&state_dir).expect("reopen terminal file store");
+    let restarted = Daemon::new(provider.clone(), reopened_store, 1);
+    assert!(
+        restarted
+            .reconcile()
+            .expect("reconcile committed terminal file record")
+            .is_empty()
+    );
+    assert!(provider.list().expect("provider remains absent").is_empty());
+    drop(restarted);
+    let final_store = FileSessionStore::open(&state_dir).expect("reopen stable terminal record");
+    assert_eq!(
+        final_store.all().expect("read stable terminal record")[0].phase,
+        SessionPhase::Destroyed
+    );
+    fs::remove_dir_all(state_dir).expect("remove temporary file-store state directory");
+}
+
+#[derive(Clone)]
 struct CommitThenFailBootingStore {
     inner: MemoryStore,
     fail_booting_once: Arc<AtomicBool>,
