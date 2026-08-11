@@ -545,12 +545,7 @@ struct ProcessDaemon {
 
 impl ProcessDaemon {
     fn start(daemon_binary: &Path, max_sessions: usize) -> Result<Self, String> {
-        let directory =
-            PathBuf::from("/tmp").join(format!("rcp-{}-{}", std::process::id(), process_nonce()));
-        fs::create_dir(&directory)
-            .map_err(|error| format!("create process fixture root: {error}"))?;
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
-            .map_err(|error| format!("restrict process fixture root: {error}"))?;
+        let directory = create_process_directory()?;
         Self::start_in_directory(daemon_binary, directory, max_sessions)
     }
 
@@ -644,6 +639,15 @@ impl ProcessDaemon {
         }
         output.trim().to_owned()
     }
+}
+
+fn create_process_directory() -> Result<PathBuf, String> {
+    let directory =
+        PathBuf::from("/tmp").join(format!("rcp-{}-{}", std::process::id(), process_nonce()));
+    fs::create_dir(&directory).map_err(|error| format!("create process fixture root: {error}"))?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("restrict process fixture root: {error}"))?;
+    Ok(directory)
 }
 
 impl Drop for ProcessDaemon {
@@ -1550,6 +1554,20 @@ mod tests {
             ),
             Err("unexpected attach-reconnect scenario")
         );
+    }
+
+    #[test]
+    fn process_scenario_directory_is_owner_only() {
+        let directory = create_process_directory().expect("create process scenario directory");
+        assert_eq!(
+            fs::metadata(&directory)
+                .expect("read process scenario directory metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        fs::remove_dir_all(directory).expect("remove owned process scenario directory");
     }
 
     #[test]

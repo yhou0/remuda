@@ -37,7 +37,8 @@ real UDS connection handler in-process; `mock-daemon-process <REMUDAD_BIN>` now 
 the daemon binary for capacity, immutable replay, Start/Stop response-loss replay, daemon
 restart/replay, binary attach echo/half-close, and attach reconnect. Guest relay/Tart attach proof
 remains the next boundary. Its short per-run `/tmp/rcp-*` state/socket directory is set owner-only
-before the daemon starts and only that exact directory is removed after the child is reaped.
+before the daemon starts, has a direct `0700` test, and only that exact directory is removed after
+the child is reaped.
 
 ## Current L0 evidence (2026-08-11)
 
