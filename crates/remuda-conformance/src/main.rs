@@ -15,11 +15,11 @@ fn main() {
         }
         [command, daemon_binary] if command == "mock-daemon-process" => {
             remuda_conformance::mock_daemon_process_scenarios(default_root(), daemon_binary)
-                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 9 })
+                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 10 })
         }
         [command, daemon_binary, root] if command == "mock-daemon-process" => {
             remuda_conformance::mock_daemon_process_scenarios(root, daemon_binary)
-                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 9 })
+                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 10 })
         }
         _ => Err("usage: remuda-conformance <decode-only|mock-daemon|mock-daemon-process REMUDAD_BIN> [CONFORMANCE_ROOT]".into()),
     };

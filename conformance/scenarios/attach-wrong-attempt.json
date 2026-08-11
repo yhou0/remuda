@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"attach_wrong_attempt","request":{"operation":"AttachSession","identity":"wrong_attempt"},"outcome":{"error_code":"attach_rejected","workload_bytes":0}}

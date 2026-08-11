@@ -154,6 +154,12 @@
       "sha256": "83c9c23a6e4ed5a237dfc5c9ff183a9842f98290c4bfeeb40255b5a5656d2ec2"
     },
     {
+      "id": "CF-015-attach-wrong-attempt",
+      "kind": "l1_attach_identity_rejection_scenario",
+      "path": "scenarios/attach-wrong-attempt.json",
+      "sha256": "b025f839d186aeb6a2ba2123eda693adce9bf6eb627ac6435daf06b4e7611ff1"
+    },
+    {
       "id": "CF-005-response-empty-frame",
       "kind": "v2_control_response_frame_malformed",
       "path": "wire/frames/malformed/response-empty.hex",
