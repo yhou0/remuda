@@ -1,0 +1,14 @@
+[package]
+name = "remuda-fixture"
+description = "Deterministic framed guest workload fixture for Remuda physical tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sha2 = "0.10"
+
+[lints]
+workspace = true

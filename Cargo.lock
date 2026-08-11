@@ -142,6 +142,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "remuda-fixture"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "remuda-wire"
 version = "0.1.0"
 dependencies = [

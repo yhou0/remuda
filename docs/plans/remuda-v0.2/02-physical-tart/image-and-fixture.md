@@ -1,6 +1,7 @@
 # Tart guest image and fixture plan
 
-Status: planned
+Status: started — IMG-02 fixture source implemented at L0; image recipe/build and physical proof
+remain planned
 
 ## Goal
 
@@ -48,6 +49,20 @@ The fixture accepts no secrets and implements a tiny length-framed request proto
 
 The process-start nonce is stable for the child lifetime and changes on relaunch. Reconnect tests use
 it to prove they reached the same process.
+
+### Current L0 fixture protocol (2026-08-11)
+
+`remuda-fixture` now provides the source implementation only. Each stdin/stdout message is a
+non-empty four-byte unsigned-big-endian length followed by at most 65,536 payload bytes. Requests
+are ASCII command prefixes with NUL-separated opaque fields: `PING`, `ECHO\0<bytes>`,
+`WRITE\0<relative-path>\0<bytes>`, `IDENTITY`, `SILENCE\0<milliseconds>`, and `EXIT\0<status>`.
+`PING` returns `PONG\0<nonce>`; `ECHO` returns bytes exactly; `WRITE` returns a SHA-256 only after
+confined file sync; and `EXIT` acknowledges then exits with the requested `0..=255` status. The
+fixture rejects empty/oversized frames, unsafe relative paths, symlinked workspace entries, absent
+workspace authority, and silence over 10 seconds. It performs no network or credential work.
+
+This is not an image claim: no guest relay integration, image digest, Tart build, or physical
+reconnect proof is yet supplied.
 
 ## Build and publication workflow
 
