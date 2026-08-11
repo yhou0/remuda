@@ -126,8 +126,8 @@ that phase. A provider or guest observation never overwrites immutable workload 
    and reconciles to `Failed` after restart; an equivalent `Booting` error compensates its created
    provider resource to `Destroyed`; a committed `Stopping` error resumes cleanup after restart.
    A committed `Destroyed` error stays terminal without repeated cleanup after restart. Pre-write
-   coverage is present for Provisioning, declared Booting, and Stopping; the non-memory Destroyed
-   crash boundary remains open.
+   coverage is present for Provisioning, declared Booting, Stopping, and provider deletion before
+   terminal save; the committed-Destroyed non-memory error boundary remains open.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
    **Implemented at L1 for Tart attachment:** the daemon passes the durable launch to the provider,
    which validates the durable workspace before invoking Tart. Declared attach now uses only the
@@ -151,7 +151,7 @@ to `/bin/cat`.
   structured `declared_v1` launch facts and migrates without fingerprint argv parsing. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, stale-temporary removal on restart, and recovery from a simulated
   pre-write, pre-rename, or post-rename persistence failure.
-- L1: `cargo test --workspace` passes 195 tests across 21 suites after the store migration,
+- L1: `cargo test --workspace` passes 196 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
@@ -176,6 +176,8 @@ to `/bin/cat`.
   then finishes cleanup to `Destroyed`.
 - L1: a committed `Stopping` record in a reopened `FileSessionStore` likewise resumes cleanup of
   its existing provider resource and ends `Destroyed`.
+- L1: if a file-backed `Stopping` record outlives its provider resource (delete completed before
+  terminal save), reopening treats that absence as cleanup proof and durably writes `Destroyed`.
 - L1: a store that commits `Destroyed` then reports failure has already deleted the provider;
   restart leaves the durable terminal record unchanged and does not repeat cleanup.
 - L1: a declared workload is accepted only after its provider supplies an immutable guest
@@ -189,8 +191,8 @@ to `/bin/cat`.
 - L1/L2: restart retains a declared VM only after provider relay inspection proves exact
   session/attempt/relay-identity plus a `Ready`/`Attached` relay state. Exact inspection can promote
   durable `starting` to `ready`; missing or mismatched evidence triggers compensation, never launch.
-- Not yet claimed: a published external v6 fixture checksum, non-memory Destroyed
-  crash/compensation evidence,
+- Not yet claimed: a published external v6 fixture checksum, a committed-Destroyed non-memory
+  error/compensation boundary,
   physical relay inspection, full daemon restart reattachment, or relay-based single-workload
   attach/reconnect.
 

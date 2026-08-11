@@ -1136,6 +1136,49 @@ fn reopened_file_stopping_record_resumes_cleanup_of_the_existing_provider_resour
     fs::remove_dir_all(state_dir).expect("remove temporary file-store state directory");
 }
 
+#[test]
+fn reopened_file_stopping_record_after_provider_deletion_becomes_destroyed() {
+    let state_dir = env::temp_dir().join(format!(
+        "remuda-file-stopping-provider-absent-{}",
+        SessionId::new()
+    ));
+    let backing = Arc::new(FileSessionStore::open(&state_dir).expect("open file store"));
+    let store = SharedFileSessionStore(Arc::clone(&backing));
+    let provider = MockProvider::default();
+    let first = Daemon::new(provider.clone(), store, 1);
+    let record = first
+        .request(&spec(), "file-stopping-provider-absent-start")
+        .value
+        .expect("start provider resource");
+    let mut stopping = record.clone();
+    stopping.phase = SessionPhase::Stopping;
+    backing
+        .save(stopping)
+        .expect("persist stopping before provider deletion");
+    provider
+        .destroy(&record.id)
+        .expect("delete provider before terminal save");
+    drop(first);
+    drop(backing);
+
+    let reopened_store = FileSessionStore::open(&state_dir).expect("reopen stopping file store");
+    let restarted = Daemon::new(provider.clone(), reopened_store, 1);
+    assert_eq!(
+        restarted
+            .reconcile()
+            .expect("finish cleanup after provider absence"),
+        vec![record.id.clone()]
+    );
+    assert!(provider.list().expect("provider remains absent").is_empty());
+    drop(restarted);
+    let final_store = FileSessionStore::open(&state_dir).expect("reopen terminal file store");
+    assert_eq!(
+        final_store.all().expect("read terminal record")[0].phase,
+        SessionPhase::Destroyed
+    );
+    fs::remove_dir_all(state_dir).expect("remove temporary file-store state directory");
+}
+
 #[derive(Clone)]
 struct CommitThenFailBootingStore {
     inner: MemoryStore,
