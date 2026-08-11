@@ -1,7 +1,7 @@
 # Guest single-workload relay plan
 
-Status: active — GR-01 implemented at L0 and GR-02/GR-03 fixture behavior at L2; reconciliation
-and cleanup remain planned
+Status: active — GR-01 implemented at L0 and GR-02/GR-03/normal-stop fixture behavior at L2;
+reconciliation and failure-retry cleanup remain planned
 
 ## User guarantee
 
@@ -127,9 +127,12 @@ After daemon restart:
    session/attempt identity, permits one sequential attachment, returns detach to `Ready`, and
    reuses the original child PID. A persistent relay-held stdin and dedicated stdout worker preserve
    binary echo across detach/reconnect in the local fixture.
-4. durable inspect and restart reconciliation;
-5. Tart image integration;
-6. physical reconnect, loss, and cleanup receipts.
+4. stop and descriptor removal. **Implemented at L2 for normal cleanup:** stop first marks the
+   fixture `Stopping`, retains it on child/private-path failures, then removes the child/socket/
+   directory only after absence evidence. Failure injection and descriptor-file removal remain open.
+5. durable inspect and restart reconciliation;
+6. Tart image integration;
+7. physical reconnect, loss, and cleanup receipts.
 
 ## Required tests
 
@@ -147,6 +150,8 @@ permissions, symlinks, and secret scans.
 - L2: the same fixture covers exact-attempt attachment, busy rejection, detach, and reconnect to
   the original PID plus binary `cat` echo across reconnect; see the
   [attachment-ownership receipt](../../../evaluation-receipts/2026-08-11-gr03-attachment-ownership-l2.md).
+- L2: normal and repeated `stop` remove the child/socket/private directory; failure-injection and
+  physical cleanup proof remain open.
 - Not yet claimed: a production guest relay, attachment bridge byte integrity, daemon restart
   reconciliation, symlink/owner mutation detection, bounded
   output, cleanup retry, or physical behavior.

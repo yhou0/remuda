@@ -261,10 +261,17 @@ impl LocalRelayFixture {
 
     /// Removes the known child and all private fixture state for one identity.
     pub(crate) fn stop(&mut self, session_id: &SessionId) -> Result<(), LocalRelayError> {
-        let Some(mut entry) = self.entries.remove(session_id) else {
+        let Some(entry) = self.entries.get_mut(session_id) else {
             return Ok(());
         };
         entry.phase = GuestRelayPhase::Stopping;
+        if let Some(active) = entry.attachment_active.take() {
+            active.store(false, Ordering::Release);
+        }
+        *entry
+            .attachment
+            .lock()
+            .map_err(|_| LocalRelayError::Infrastructure)? = None;
         match entry.child.try_wait() {
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -279,8 +286,13 @@ impl LocalRelayFixture {
             }
             Err(_) => return Err(LocalRelayError::Infrastructure),
         }
+        fs::remove_dir_all(&entry.directory).map_err(|_| LocalRelayError::Infrastructure)?;
+        let entry = self
+            .entries
+            .remove(session_id)
+            .expect("entry remains durable until private absence evidence exists");
         drop(entry.listener);
-        fs::remove_dir_all(&entry.directory).map_err(|_| LocalRelayError::Infrastructure)
+        Ok(())
     }
 }
 
@@ -543,5 +555,24 @@ mod tests {
             .read_exact(&mut second_echo)
             .expect("read second echo");
         assert_eq!(second_echo, *b"two\xff");
+    }
+
+    #[test]
+    fn stop_is_idempotent_and_removes_child_socket_and_private_directory() {
+        let root = fixture_root();
+        let mut fixture = LocalRelayFixture::new(root.clone()).expect("private fixture root");
+        let descriptor = descriptor("att-local-stop", vec!["/bin/sleep".into(), "60".into()]);
+        fixture
+            .bootstrap(descriptor.clone())
+            .expect("start child before stop");
+        let directory = root.join(descriptor.session_id().as_str());
+        assert!(directory.join("relay.sock").exists());
+
+        fixture.stop(descriptor.session_id()).expect("first stop");
+        assert!(!directory.exists());
+        assert_eq!(fixture.inspect(descriptor.session_id()), None);
+        fixture
+            .stop(descriptor.session_id())
+            .expect("repeated stop");
     }
 }
