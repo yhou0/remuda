@@ -125,6 +125,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "remuda-conformance"
+version = "0.1.0"
+dependencies = [
+ "remuda-wire",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "remuda-core"
 version = "0.1.0"
 dependencies = [

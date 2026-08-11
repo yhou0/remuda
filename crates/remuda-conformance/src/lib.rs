@@ -1,0 +1,205 @@
+//! Decode-only validation for the public, language-neutral Remuda conformance corpus.
+
+#![forbid(unsafe_code)]
+
+use remuda_wire::{
+    V2WireError, parse_v2_request, parse_v2_request_length, parse_v2_response,
+    validate_v2_response_request_id,
+};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+/// One successful decode-only corpus validation summary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodeOnlyReport {
+    /// Number of validated manifest fixtures.
+    pub fixture_count: usize,
+}
+
+/// Validates every currently supported fixture in a public corpus root.
+///
+/// # Errors
+///
+/// Returns a non-secret description identifying the manifest fixture that failed validation.
+pub fn decode_only(root: impl AsRef<Path>) -> Result<DecodeOnlyReport, String> {
+    let root = root.as_ref();
+    let manifest_path = root.join("manifest.json");
+    let manifest = fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("read {}: {error}", manifest_path.display()))?;
+    let manifest: Manifest = serde_json::from_str(&manifest)
+        .map_err(|error| format!("decode {}: {error}", manifest_path.display()))?;
+    if manifest.schema_version != 1 || manifest.protocol.major != 2 || manifest.protocol.minor != 0
+    {
+        return Err("unsupported conformance manifest version".into());
+    }
+    if manifest.fixtures.is_empty() {
+        return Err("conformance manifest contains no fixtures".into());
+    }
+    for fixture in &manifest.fixtures {
+        validate_fixture(root, fixture)?;
+    }
+    Ok(DecodeOnlyReport {
+        fixture_count: manifest.fixtures.len(),
+    })
+}
+
+fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
+    let path = fixture_path(root, &fixture.path)
+        .ok_or_else(|| format!("fixture {} has an unsafe relative path", fixture.id))?;
+    let bytes = fs::read(&path).map_err(|error| format!("read fixture {}: {error}", fixture.id))?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if digest != fixture.sha256 {
+        return Err(format!("fixture {} checksum mismatch", fixture.id));
+    }
+    match fixture.kind.as_str() {
+        "v2_control_request" => {
+            parse_v2_request(&bytes).map_err(|error| {
+                format!("fixture {} request parse: {}", fixture.id, error.code())
+            })?;
+            validate_matching_frame(root, fixture, &bytes)?;
+        }
+        "v2_control_malformed" => {
+            let expected = fixture
+                .expected_error
+                .as_deref()
+                .ok_or_else(|| format!("fixture {} has no expected error", fixture.id))?;
+            let actual = parse_v2_request(&bytes)
+                .err()
+                .map(V2WireError::code)
+                .ok_or_else(|| format!("fixture {} unexpectedly parsed", fixture.id))?;
+            if actual != expected {
+                return Err(format!(
+                    "fixture {} returned unexpected request error",
+                    fixture.id
+                ));
+            }
+        }
+        "v2_control_response" => {
+            parse_v2_response(&bytes)
+                .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
+        }
+        "v2_control_response_mismatch" => {
+            let expected_id = fixture
+                .expected_request_id
+                .as_deref()
+                .ok_or_else(|| format!("fixture {} has no expected request ID", fixture.id))?;
+            let response = parse_v2_response(&bytes)
+                .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
+            if validate_v2_response_request_id(&response, expected_id).is_ok() {
+                return Err(format!(
+                    "fixture {} unexpectedly matched request ID",
+                    fixture.id
+                ));
+            }
+            if fixture.expected_error.as_deref() != Some("request_id_mismatch") {
+                return Err(format!(
+                    "fixture {} has unsupported response error",
+                    fixture.id
+                ));
+            }
+        }
+        _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
+    }
+    Ok(())
+}
+
+fn validate_matching_frame(root: &Path, fixture: &Fixture, bytes: &[u8]) -> Result<(), String> {
+    let Some(frame_path) = fixture.frame_hex_path.as_deref() else {
+        return Ok(());
+    };
+    let path = fixture_path(root, frame_path)
+        .ok_or_else(|| format!("fixture {} has an unsafe frame path", fixture.id))?;
+    let frame_hex = fs::read_to_string(&path)
+        .map_err(|error| format!("read frame for fixture {}: {error}", fixture.id))?;
+    let frame = decode_hex(frame_hex.trim())
+        .ok_or_else(|| format!("fixture {} frame is not lowercase hex", fixture.id))?;
+    let prefix: [u8; 4] = frame
+        .get(..4)
+        .ok_or_else(|| format!("fixture {} frame is too short", fixture.id))?
+        .try_into()
+        .map_err(|_| format!("fixture {} frame prefix is invalid", fixture.id))?;
+    let length = parse_v2_request_length(prefix)
+        .map_err(|error| format!("fixture {} frame length: {}", fixture.id, error.code()))?;
+    if length != bytes.len() || frame.get(4..) != Some(bytes) {
+        return Err(format!(
+            "fixture {} frame does not match JSON bytes",
+            fixture.id
+        ));
+    }
+    Ok(())
+}
+
+fn fixture_path(root: &Path, relative: &str) -> Option<PathBuf> {
+    let path = Path::new(relative);
+    (!path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_))))
+    .then(|| root.join(path))
+}
+
+fn decode_hex(value: &str) -> Option<Vec<u8>> {
+    (value.len() % 2 == 0
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
+    .then(|| {
+        value
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| {
+                std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            })
+            .collect()
+    })
+    .flatten()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    schema_version: u16,
+    protocol: ManifestProtocol,
+    fixtures: Vec<Fixture>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestProtocol {
+    major: u16,
+    minor: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    id: String,
+    kind: String,
+    path: String,
+    #[serde(default)]
+    frame_hex_path: Option<String>,
+    #[serde(default)]
+    expected_error: Option<String>,
+    #[serde(default)]
+    expected_request_id: Option<String>,
+    sha256: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_only_validates_the_checked_in_public_corpus() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("crate lives under workspace crates directory")
+            .join("conformance");
+        assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 6 }));
+    }
+}

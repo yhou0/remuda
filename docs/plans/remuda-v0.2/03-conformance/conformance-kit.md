@@ -31,7 +31,8 @@ conformance/
 
 The process-level driver may live under a small test-tool crate or script, but it must launch the
 published daemon binary and communicate only over its UDS. Its fixture format remains language-
-neutral.
+neutral. The L0 `remuda-conformance decode-only` command now validates the checked-in manifest and
+fixtures without a daemon; its mock-daemon/process scenario mode remains the next boundary.
 
 ## Current L0 evidence (2026-08-11)
 
@@ -42,8 +43,10 @@ fixture hashes, frame/payload equality, typed request parsing, exact declared ar
 typed malformed-request rejection, and structural response request-ID mismatch.
 The public wire crate also exposes the closed response-envelope parser needed by an independent
 client, and the reference Rust client now consumes that parser for Hello, operation, and attach
-responses. This establishes a public, language-neutral format only; it does not yet provide
-scenario YAML, a driver, attach binary fixtures, or an independent client result.
+responses. `remuda-conformance decode-only` validates the same public assets with manifest version,
+path-confinement, checksum, exact-frame, typed-decode, and mismatch checks. This establishes a
+public, language-neutral format only; it does not yet provide scenario YAML, a mock-daemon driver,
+attach binary fixtures, or an independent client result.
 
 ## Supported scenario corpus
 

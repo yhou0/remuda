@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/remuda-core", "crates/remuda-wire", "crates/remudad", "crates/remuda"]
+members = ["crates/remuda-core", "crates/remuda-wire", "crates/remudad", "crates/remuda", "crates/remuda-conformance"]
 resolver = "2"
 
 [workspace.package]

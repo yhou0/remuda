@@ -27,6 +27,7 @@
       "kind": "v2_control_response_mismatch",
       "path": "wire/malformed/hello-response-request-id-mismatch.json",
       "expected_error": "request_id_mismatch",
+      "expected_request_id": "cf-hello-001",
       "sha256": "d5028227ba363c38aeb25f5a8816bf069ba13b1c4d68b4e004dcf09d448d2bd4"
     },
     {
