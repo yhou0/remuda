@@ -17,11 +17,11 @@
       "sha256": "cbbd0af65923bf8dc8da42c251d6307bb8c6e341fd46e176648ad25144b1e220"
     },
     {
-      "id": "CF-001-response",
-      "kind": "v2_control_response",
+      "id": "CF-013-hello-identity",
+      "kind": "v2_hello_response",
       "path": "wire/responses/hello-ok-v2.json",
       "frame_hex_path": "wire/frames/hello-ok-v2.hex",
-      "sha256": "3a9d89ed858ba25dd92a6ff0b8db3eeafb45cd16c3e024785f47aed1d2ad8097"
+      "sha256": "fa8353c0ae99af0cc3f459f2193c15893f83de5b20cb2cfc144cda4ca4a25ea9"
     },
     {
       "id": "CF-005",

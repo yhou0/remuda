@@ -980,6 +980,13 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
                 .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
             validate_matching_frame(root, fixture, &bytes)?;
         }
+        "v2_hello_response" => {
+            let response = parse_v2_response(&bytes)
+                .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
+            remuda_wire::parse_v2_hello_response(&response)
+                .map_err(|_| format!("fixture {} Hello identity parse failed", fixture.id))?;
+            validate_matching_frame(root, fixture, &bytes)?;
+        }
         "v2_control_operation_error" => {
             let response = parse_v2_response(&bytes)
                 .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;

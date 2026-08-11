@@ -1,7 +1,8 @@
 # Public protocol conformance kit plan
 
-Status: started — BASE-03/CF-01 L0 wire corpus and CF-02 in-process UDS admission slices are
-implemented; daemon-process lifecycle corpus remains planned
+Status: started — BASE-03/CF-01 L0 wire corpus, CF-02 daemon-process lifecycle slices, and the
+CF-03 typed Hello identity slice are implemented; physical and independent-client evidence remain
+open
 
 ## Goal
 
@@ -43,15 +44,16 @@ directory is removed after the child is reaped.
 ## Current L0 evidence (2026-08-11)
 
 `conformance/manifest.json` pins canonical v2 Hello and declared-workload StartSession requests,
-the exact four-byte length-prefixed Hello request and successful Hello response frames, typed Doctor capacity-busy
+the exact four-byte length-prefixed Hello request and typed successful Hello identity response
+frames (version, limits, operations, and non-secret build identity), typed Doctor capacity-busy
 responses, and closed-schema/correlation negatives on both request and response envelopes. It also
 pins empty and one-over-limit response frame prefixes. The Rust artifact test checks manifest references, SHA-256
 fixture hashes, frame/payload equality, typed request parsing, exact declared argv boundaries,
 typed malformed-request rejection, structural response request-ID mismatch, and typed operation
 error fields without comparing diagnostic evidence prose.
-The public wire crate also exposes the closed response-envelope parser needed by an independent
-client, and the reference Rust client now consumes that parser for Hello, operation, and attach
-responses. `remuda-conformance decode-only` validates the same public assets with manifest version,
+The public wire crate also exposes closed response-envelope and Hello-identity parsers needed by an
+independent client, and the reference Rust client now consumes those parsers for Hello, operation,
+and attach responses. `remuda-conformance decode-only` validates the same public assets with manifest version,
 path-confinement, checksum, exact-frame, typed-decode, and mismatch checks. This establishes a
 public, language-neutral format with two in-process and seven daemon-process lifecycle executions;
 it does not yet provide physical guest relay/Tart attach evidence or an independent client result.

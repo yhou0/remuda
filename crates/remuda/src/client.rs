@@ -1,7 +1,7 @@
 use remuda_wire::{
     MAX_FRAME_BYTES, MAX_V2_ATTACH_FRAME_BYTES, MAX_V2_CONTROL_REQUEST_BYTES,
     MAX_V2_CONTROL_RESPONSE_BYTES, Request, V2Response, V2ResponseError, encode_request,
-    parse_v2_response, validate_v2_response_request_id,
+    parse_v2_hello_response, parse_v2_response, validate_v2_response_request_id,
 };
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
@@ -202,6 +202,8 @@ fn negotiate_v2(stream: &mut UnixStream) -> Result<(), String> {
             pretty_json(&response)?
         ));
     }
+    parse_v2_hello_response(&parsed)
+        .map_err(|_| "daemon returned an invalid v2 Hello identity response".to_owned())?;
     Ok(())
 }
 
@@ -342,9 +344,7 @@ mod tests {
             let (mut stream, _) = listener.accept().expect("accept test client");
             assert!(read_frame(&mut stream).contains(r#""operation":"Hello""#));
             stream
-                .write_all(&frame(
-                    r#"{"protocol":{"major":2,"minor":0},"request_id":"cli-hello","ok":true,"body":{}}"#,
-                ))
+                .write_all(&frame(&hello_response("cli-hello")))
                 .expect("write Hello response");
             assert!(read_frame(&mut stream).contains(r#""operation":"Doctor""#));
             stream
@@ -498,9 +498,7 @@ mod tests {
             let (mut stream, _) = listener.accept().expect("accept test client");
             assert!(read_frame(&mut stream).contains(r#""operation":"Hello""#));
             stream
-                .write_all(&frame(
-                    r#"{"protocol":{"major":2,"minor":0},"request_id":"cli-hello","ok":true,"body":{}}"#,
-                ))
+                .write_all(&frame(&hello_response("cli-hello")))
                 .expect("write Hello response");
             assert!(read_frame(&mut stream).contains(r#""operation":"Doctor""#));
             stream
@@ -519,6 +517,12 @@ mod tests {
             "v2 Doctor failed: capacity_busy: host-local session capacity is exhausted"
         );
         fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    fn hello_response(request_id: &str) -> String {
+        format!(
+            r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"{request_id}","ok":true,"body":{{"negotiated_version":{{"major":2,"minor":0}},"limits":{{"control_request_bytes":65536,"control_response_bytes":262144,"attach_frame_bytes":65536,"workspace_read_bytes":131072}},"capabilities":["Hello","Doctor","StartSession","AttachSession","InspectSessions","StopSession","ListWorkspace","StatWorkspace","ReadWorkspace"],"build_artifact_digest":"development-unverified"}}}}"#
+        )
     }
 
     fn frame(json: &str) -> Vec<u8> {

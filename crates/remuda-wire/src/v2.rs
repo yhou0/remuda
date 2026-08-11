@@ -100,6 +100,34 @@ pub struct V2Response {
     pub error: Option<V2ErrorResponse>,
 }
 
+/// The successful, closed-schema body returned by v2 Hello negotiation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct V2HelloResponse {
+    /// Version selected by the daemon for this connection.
+    pub negotiated_version: ProtocolVersion,
+    /// Exact protocol limits selected for this connection.
+    pub limits: V2EffectiveLimits,
+    /// Ordered public operations supported by this daemon build.
+    pub capabilities: Vec<String>,
+    /// Non-secret identifier for the daemon build artifact.
+    pub build_artifact_digest: String,
+}
+
+/// The bounded control and attach limits negotiated during v2 Hello.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct V2EffectiveLimits {
+    /// Maximum control request payload bytes, excluding the four-byte prefix.
+    pub control_request_bytes: usize,
+    /// Maximum control response payload bytes, excluding the four-byte prefix.
+    pub control_response_bytes: usize,
+    /// Maximum attach data frame payload bytes, excluding the four-byte prefix.
+    pub attach_frame_bytes: usize,
+    /// Maximum raw workspace bytes returned in one control response.
+    pub workspace_read_bytes: usize,
+}
+
 /// A non-secret typed v2 operation failure returned in a response envelope.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct V2ErrorResponse {
@@ -431,6 +459,40 @@ pub fn validate_v2_response_request_id(
         .ok_or(V2ResponseError::RequestIdMismatch)
 }
 
+/// Extracts and validates the successful v2 Hello response body.
+///
+/// # Errors
+///
+/// Returns a typed malformed-response error unless the response is a successful Hello result with
+/// the exact current protocol version, limits, capability inventory, and a bounded build identity.
+pub fn parse_v2_hello_response(response: &V2Response) -> Result<V2HelloResponse, V2ResponseError> {
+    if !response.ok || response.error.is_some() {
+        return Err(V2ResponseError::MalformedResponse);
+    }
+    let body = response
+        .body
+        .as_ref()
+        .ok_or(V2ResponseError::MalformedResponse)?;
+    let hello: V2HelloResponse =
+        serde_json::from_value(body.clone()).map_err(|_| V2ResponseError::MalformedResponse)?;
+    let exact_limits = V2EffectiveLimits {
+        control_request_bytes: MAX_V2_CONTROL_REQUEST_BYTES,
+        control_response_bytes: MAX_V2_CONTROL_RESPONSE_BYTES,
+        attach_frame_bytes: MAX_V2_ATTACH_FRAME_BYTES,
+        workspace_read_bytes: MAX_V2_WORKSPACE_READ_BYTES,
+    };
+    (hello.negotiated_version == ProtocolVersion::current()
+        && hello.limits == exact_limits
+        && hello
+            .capabilities
+            .iter()
+            .map(String::as_str)
+            .eq(V2_PUBLIC_CAPABILITIES)
+        && valid_build_artifact_digest(&hello.build_artifact_digest))
+    .then_some(hello)
+    .ok_or(V2ResponseError::MalformedResponse)
+}
+
 fn parse_doctor_request(request_id: String, body: Value) -> Result<V2Request, V2WireError> {
     let _: EmptyBody = serde_json::from_value(body).map_err(|_| V2WireError::MalformedRequest)?;
     Ok(V2Request::Doctor(DoctorRequest { request_id }))
@@ -622,27 +684,21 @@ pub fn encode_hello_response(request_id: &str) -> Result<Vec<u8>, V2WireError> {
         protocol: ProtocolVersion::current(),
         request_id,
         ok: true,
-        body: Some(HelloResponse {
+        body: Some(V2HelloResponse {
             negotiated_version: ProtocolVersion::current(),
-            limits: EffectiveLimits {
+            limits: V2EffectiveLimits {
                 control_request_bytes: MAX_V2_CONTROL_REQUEST_BYTES,
                 control_response_bytes: MAX_V2_CONTROL_RESPONSE_BYTES,
                 attach_frame_bytes: MAX_V2_ATTACH_FRAME_BYTES,
                 workspace_read_bytes: MAX_V2_WORKSPACE_READ_BYTES,
             },
-            capabilities: [
-                "Hello",
-                "Doctor",
-                "StartSession",
-                "AttachSession",
-                "InspectSessions",
-                "StopSession",
-                "ListWorkspace",
-                "StatWorkspace",
-                "ReadWorkspace",
-            ],
+            capabilities: V2_PUBLIC_CAPABILITIES
+                .iter()
+                .map(|capability| (*capability).to_owned())
+                .collect(),
             build_artifact_digest: option_env!("REMUDA_BUILD_DIGEST")
-                .unwrap_or("development-unverified"),
+                .unwrap_or("development-unverified")
+                .to_owned(),
         }),
         error: None,
     })
@@ -986,6 +1042,15 @@ fn valid_image_reference(reference: &str, digest: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
+fn valid_build_artifact_digest(value: &str) -> bool {
+    value == "development-unverified"
+        || (value.len() == 71
+            && value.starts_with("sha256:")
+            && value[7..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')))
+}
+
 fn parse_workspace_session_id(value: String) -> Result<SessionId, V2WireError> {
     SessionId::parse(value).map_err(|_| V2WireError::MalformedRequest)
 }
@@ -1219,14 +1284,6 @@ struct ResponseEnvelope<'a, T> {
 }
 
 #[derive(Serialize)]
-struct HelloResponse {
-    negotiated_version: ProtocolVersion,
-    limits: EffectiveLimits,
-    capabilities: [&'static str; 9],
-    build_artifact_digest: &'static str,
-}
-
-#[derive(Serialize)]
 struct DoctorResponse<'a> {
     checks: Vec<DoctorCheckResponse<'a>>,
 }
@@ -1306,14 +1363,17 @@ struct BootstrapSummary<'a> {
     delivery_status: &'static str,
 }
 
-#[derive(Serialize)]
-#[allow(clippy::struct_field_names)]
-struct EffectiveLimits {
-    control_request_bytes: usize,
-    control_response_bytes: usize,
-    attach_frame_bytes: usize,
-    workspace_read_bytes: usize,
-}
+const V2_PUBLIC_CAPABILITIES: [&str; 9] = [
+    "Hello",
+    "Doctor",
+    "StartSession",
+    "AttachSession",
+    "InspectSessions",
+    "StopSession",
+    "ListWorkspace",
+    "StatWorkspace",
+    "ReadWorkspace",
+];
 
 #[derive(Serialize)]
 struct ErrorEnvelope<'a> {
@@ -1351,6 +1411,39 @@ mod tests {
         assert_eq!(
             parse_v2_request(incompatible.as_bytes()),
             Err(V2WireError::ProtocolIncompatible)
+        );
+    }
+
+    #[test]
+    fn encoded_hello_response_has_a_typed_identity_contract() {
+        let frame = encode_hello_response("req-hello").expect("encode Hello response");
+        let payload = &frame[4..];
+        let response = parse_v2_response(payload).expect("parse Hello response envelope");
+        let hello = parse_v2_hello_response(&response).expect("parse Hello identity");
+        assert_eq!(hello.negotiated_version, ProtocolVersion::current());
+        assert_eq!(
+            hello.limits.control_request_bytes,
+            MAX_V2_CONTROL_REQUEST_BYTES
+        );
+        assert!(
+            hello
+                .capabilities
+                .iter()
+                .map(String::as_str)
+                .eq(V2_PUBLIC_CAPABILITIES)
+        );
+        assert_eq!(hello.build_artifact_digest, "development-unverified");
+    }
+
+    #[test]
+    fn hello_identity_rejects_an_empty_success_body() {
+        let response = parse_v2_response(
+            br#"{"protocol":{"major":2,"minor":0},"request_id":"req-hello","ok":true,"body":{}}"#,
+        )
+        .expect("generic response envelope parses");
+        assert_eq!(
+            parse_v2_hello_response(&response),
+            Err(V2ResponseError::MalformedResponse)
         );
     }
 

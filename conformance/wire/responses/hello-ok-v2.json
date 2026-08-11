@@ -1,1 +1,1 @@
-{"protocol":{"major":2,"minor":0},"request_id":"cf-hello-001","ok":true,"body":{}}
+{"protocol":{"major":2,"minor":0},"request_id":"cf-hello-001","ok":true,"body":{"negotiated_version":{"major":2,"minor":0},"limits":{"control_request_bytes":65536,"control_response_bytes":262144,"attach_frame_bytes":65536,"workspace_read_bytes":131072},"capabilities":["Hello","Doctor","StartSession","AttachSession","InspectSessions","StopSession","ListWorkspace","StatWorkspace","ReadWorkspace"],"build_artifact_digest":"development-unverified"}}

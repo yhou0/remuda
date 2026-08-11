@@ -3,13 +3,15 @@
 This is the language-neutral, public fixture root for the Remuda v2 control protocol. Fixtures
 are UTF-8 JSON with a final LF byte; when a `frame_hex_path` is present, the file contains the
 exact four-byte unsigned big-endian payload length followed by those JSON bytes in lowercase hex.
-The initial corpus pins both the Hello request and successful Hello response frames.
+The initial corpus pins both the Hello request and its successful typed identity response frame
+(negotiated version, limits, supported operations, and non-secret build identity).
 
 The manifest pins each fixture with SHA-256. Consumers should validate the checksum before parsing,
 compare typed outcomes (never evidence prose), and treat every fixture as non-secret test data.
-This first BASE-03/CF-01 slice freezes Hello negotiation, a declared-workload StartSession request,
-one typed Doctor capacity error, closed-schema/correlation negatives, and a decision scenario for
-each published consumer outcome. The process-level lifecycle corpus is not yet published.
+This BASE-03/CF-01/CF-03 slice freezes Hello negotiation and identity, a declared-workload
+StartSession request, one typed Doctor capacity error, closed-schema/correlation negatives, and a
+decision scenario for each published consumer outcome. Seven process-level lifecycle scenarios are
+also published for the Mock daemon boundary.
 
 Run the reference decoder from the workspace root:
 
@@ -17,9 +19,9 @@ Run the reference decoder from the workspace root:
 cargo run -p remuda-conformance -- decode-only
 ```
 
-It validates the manifest version, relative fixture confinement, checksums, exact request frames,
-the declared typed parse/error outcomes, and the public typed decision mapping. It does not start
-a daemon in this L0 mode.
+It validates the manifest version, relative fixture confinement, checksums, exact request and
+Hello-identity response frames, the declared typed parse/error outcomes, and the public typed
+decision mapping. It does not start a daemon in this L0 mode.
 
 Run the first UDS-backed scenario mode with:
 

@@ -1,6 +1,6 @@
 use remuda_wire::{
-    V2Request, V2ResponseError, V2WireError, parse_v2_request, parse_v2_request_length,
-    parse_v2_response, validate_v2_response_request_id,
+    V2Request, V2ResponseError, V2WireError, parse_v2_hello_response, parse_v2_request,
+    parse_v2_request_length, parse_v2_response, validate_v2_response_request_id,
 };
 use sha2::{Digest, Sha256};
 
@@ -56,6 +56,12 @@ fn manifest_pins_the_supported_hello_fixture_hashes() {
     }));
     assert!(fixtures.iter().any(|fixture| {
         fixture["id"] == "CF-004-response" && fixture["expected_error"] == "malformed_response"
+    }));
+    assert!(fixtures.iter().any(|fixture| {
+        fixture["id"] == "CF-013-hello-identity"
+            && fixture["kind"] == "v2_hello_response"
+            && fixture["sha256"]
+                == "fa8353c0ae99af0cc3f459f2193c15893f83de5b20cb2cfc144cda4ca4a25ea9"
     }));
     assert!(fixtures.iter().any(|fixture| {
         fixture["id"] == "CF-007"
@@ -117,11 +123,14 @@ fn cf004_hello_unknown_field_fixture_has_a_stable_hash_and_typed_rejection() {
 fn cf005_response_fixtures_validate_the_exact_request_id_structurally() {
     assert_eq!(
         format!("{:x}", Sha256::digest(HELLO_OK_RESPONSE.as_bytes())),
-        "3a9d89ed858ba25dd92a6ff0b8db3eeafb45cd16c3e024785f47aed1d2ad8097"
+        "fa8353c0ae99af0cc3f459f2193c15893f83de5b20cb2cfc144cda4ca4a25ea9"
     );
     let response = parse_v2_response(HELLO_OK_RESPONSE.as_bytes()).expect("valid response");
     assert!(response.ok);
     validate_v2_response_request_id(&response, "cf-hello-001").expect("matching request ID");
+    let hello = parse_v2_hello_response(&response).expect("typed Hello identity response");
+    assert_eq!(hello.build_artifact_digest, "development-unverified");
+    assert_eq!(hello.capabilities.len(), 9);
     let response_frame = decode_hex(HELLO_OK_RESPONSE_FRAME_HEX);
     let response_prefix: [u8; 4] = response_frame[..4]
         .try_into()
