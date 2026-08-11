@@ -60,6 +60,9 @@ are ASCII command prefixes with NUL-separated opaque fields: `PING`, `ECHO\0<byt
 confined file sync; and `EXIT` acknowledges then exits with the requested `0..=255` status. The
 fixture rejects empty/oversized frames, unsafe relative paths, symlinked workspace entries, absent
 workspace authority, and silence over 10 seconds. It performs no network or credential work.
+Its real binary is also exercised as a child process: two PING frames prove a stable nonce, the
+configured non-secret identity is returned exactly, and an acknowledged EXIT produces its exact
+process status.
 
 This is not an image claim: no guest relay integration, image digest, Tart build, or physical
 reconnect proof is yet supplied.
