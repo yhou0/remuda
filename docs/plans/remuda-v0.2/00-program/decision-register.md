@@ -12,7 +12,7 @@ Status: active
 | DEC-004 | The first Attacca profile is Tart plus host-mounted workspace. | Avoids importing isolated export/retention before core value is proven. | A selected canary requires isolated export. |
 | DEC-005 | Conformance fixtures precede a general SDK. | Keeps the protocol usable across languages without premature maintenance promises. | Two real consumers require the same typed API. |
 | DEC-006 | Rollback changes only new dispatch. | A side-effected attempt cannot safely change daemon/host owner. | Never without an explicit migration protocol. |
-| DEC-101 | A fixed guest `remuda-relay` consumes one 4-byte length-framed private stdin descriptor, capped at 65,536 payload bytes. | Keeps launch identity and bootstrap data out of public argv/environment and gives the guest a bounded, unambiguous prelude. | Only after L2/L3 delivery, cleanup, and redaction evidence shows the boundary is inadequate. |
+| DEC-101 | A fixed guest `remuda-relay` consumes one 4-byte length-framed private stdin descriptor, capped at 65,536 payload bytes; later attach uses a separate fixed entrypoint and bounded private bearer frame. | Keeps launch identity and bootstrap data out of public argv/environment, prevents workload re-execution on attach, and gives the guest bounded, unambiguous preludes. | Only after L2/L3 delivery, cleanup, and redaction evidence shows the boundary is inadequate. |
 | DEC-103 | A guest Unix-socket relay owns one workload state machine per immutable session/attempt. | Makes detach/reconnect and daemon restart inspection distinct from workload launch. | Only after a physical profile proves a different endpoint is necessary without weakening ownership or confinement. |
 
 ## Recommended decisions awaiting implementation proof

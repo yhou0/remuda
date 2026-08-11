@@ -1,7 +1,7 @@
 # Execution roadmap
 
-Status: active sequence — R1 remains open for Tart composition; parallel R2 v6-store groundwork
-has L1 evidence
+Status: active sequence — R1 has host/fake-Tart bootstrap and attach-admission evidence; guest
+composition remains open while parallel R2 v6-store groundwork has L1 evidence
 
 R0 timing checkpoint: BASE-01 and BASE-02 are implemented. The fake guest-agent failure uses a
 phase-specific 2-second command bound, while the dedicated 100ms `list` timeout test retains
