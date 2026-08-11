@@ -14,6 +14,8 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Dependency-free, atomically rewritten durable store for a single daemon process.
 pub struct FileSessionStore {
@@ -24,6 +26,8 @@ pub struct FileSessionStore {
     v2_path: PathBuf,
     legacy_path: PathBuf,
     write_lock: Mutex<()>,
+    #[cfg(test)]
+    fail_after_rename: AtomicBool,
 }
 
 impl FileSessionStore {
@@ -45,6 +49,8 @@ impl FileSessionStore {
             v2_path: state_dir.as_ref().join("sessions.v2"),
             legacy_path: state_dir.as_ref().join("sessions.v1"),
             write_lock: Mutex::new(()),
+            #[cfg(test)]
+            fail_after_rename: AtomicBool::new(false),
         };
         store.migrate_legacy()?;
         store.remove_stale_temporary()?;
@@ -130,6 +136,12 @@ impl FileSessionStore {
         }
         file.sync_all().map_err(|error| io_error(&error))?;
         fs::rename(temporary, &self.path).map_err(|error| io_error(&error))?;
+        #[cfg(test)]
+        if self.fail_after_rename.swap(false, Ordering::SeqCst) {
+            return Err(StoreError(
+                "injected failure after committed session-store rename".into(),
+            ));
+        }
         sync_parent_directory(&self.path)
     }
 
@@ -147,6 +159,11 @@ impl FileSessionStore {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
             Err(error) => Err(io_error(&error)),
         }
+    }
+
+    #[cfg(test)]
+    fn fail_next_parent_sync_after_rename(&self) {
+        self.fail_after_rename.store(true, Ordering::SeqCst);
     }
 
     fn restrict_existing_file(path: &Path) -> Result<(), StoreError> {
@@ -1314,6 +1331,47 @@ mod tests {
             Err(StoreError(evidence)) if evidence == "interrupted session-store temporary has an unsafe directory type"
         ));
         assert!(state_dir.join("sessions.v6.tmp").is_dir());
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
+    fn post_rename_parent_sync_failure_recovers_the_committed_v6_record_on_reopen() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-post-rename-failure-{}", SessionId::new()));
+        let store = FileSessionStore::open(&state_dir).expect("open store");
+        let mut record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-post-rename-failure".into(),
+            request_fingerprint: "post-rename-failure".into(),
+            phase: SessionPhase::Accepted,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([27; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "post-rename-failure".into(),
+        };
+        store
+            .insert(record.clone())
+            .expect("persist accepted record");
+        record.phase = SessionPhase::Provisioning;
+        store.fail_next_parent_sync_after_rename();
+
+        assert_eq!(
+            store.save(record.clone()),
+            Err(StoreError(
+                "injected failure after committed session-store rename".into()
+            ))
+        );
+        let reopened = FileSessionStore::open(&state_dir).expect("reopen committed target");
+        assert_eq!(reopened.all().expect("read committed target"), vec![record]);
         fs::remove_dir_all(state_dir).expect("remove temporary state directory");
     }
 
