@@ -269,12 +269,18 @@ fn decode_v5_record(line: &str) -> Result<SessionRecord, StoreError> {
     else {
         return Err(StoreError("corrupt v5 session store record shape".into()));
     };
+    let request_fingerprint = hex_decode(fingerprint)?;
+    if v5_fingerprint_declares_workload(&request_fingerprint) {
+        return Err(StoreError(
+            "v5 declared workload cannot migrate without durable launch facts".into(),
+        ));
+    }
     Ok(SessionRecord {
         id: SessionId::parse(*id).map_err(|_| StoreError("corrupt session ID".into()))?,
         attempt_id: AttemptId::parse(*attempt_id)
             .map_err(|_| StoreError("corrupt immutable attempt ID".into()))?,
         idempotency_key: hex_decode(idempotency_key)?,
-        request_fingerprint: hex_decode(fingerprint)?,
+        request_fingerprint,
         phase: SessionPhase::parse(phase)
             .ok_or_else(|| StoreError("corrupt session phase".into()))?,
         provider_resource_id: decode_option(resource)?,
@@ -557,6 +563,13 @@ fn decode_bootstrap_metadata(value: &str) -> Result<Option<BootstrapMetadata>, S
 
 fn upgrade_v2_fingerprint(fingerprint: &str) -> String {
     fingerprint.replacen("\nrelocatable=", "\nworkspace_root=-\nrelocatable=", 1)
+}
+
+fn v5_fingerprint_declares_workload(fingerprint: &str) -> bool {
+    fingerprint
+        .lines()
+        .find(|line| line.starts_with("workload="))
+        .is_some_and(|line| line != "workload=-")
 }
 
 fn hex_encode(value: &str) -> String {
@@ -892,6 +905,55 @@ mod tests {
         assert_eq!(records[0].durable_launch, None);
 
         fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
+    fn v5_declared_workload_fingerprint_fails_closed_without_parsing_argv() {
+        let id = SessionId::new();
+        let attempt_id = AttemptId::new();
+        let token_hash = remuda_core::AttachToken::from_random_bytes([10; 32]).verifier();
+        let v5_record = format!(
+            "{id}\t{attempt_id}\t{}\t{}\trunning\t-\t-\t-\t{}\t-\t{}",
+            hex_encode("idem-v5-declared"),
+            hex_encode("attempt={attempt_id}\nworkload=/usr/local/bin/unsafe-legacy"),
+            hex_encode_bytes(token_hash.as_bytes()),
+            hex_encode("v5-declared-causation")
+        );
+
+        assert_eq!(
+            decode_v5_record(&v5_record),
+            Err(StoreError(
+                "v5 declared workload cannot migrate without durable launch facts".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn v6_rejects_unknown_or_malformed_durable_workload_fields() {
+        let record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-v6-invalid".into(),
+            request_fingerprint: "v6-invalid".into(),
+            phase: SessionPhase::Accepted,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([11; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "v6-invalid".into(),
+        };
+        let mut fields = encode_v6_record(&record)
+            .split('\t')
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+
+        fields[10] = "unknown;1;1;72656c6179;2f55736572732f61646d696e;ready".into();
+        assert!(decode_v6_record(&fields.join("\t")).is_err());
+
+        fields[10] = "declared_v1:;1;1;72656c6179;2f55736572732f61646d696e;ready".into();
+        assert!(decode_v6_record(&fields.join("\t")).is_err());
     }
 
     #[test]

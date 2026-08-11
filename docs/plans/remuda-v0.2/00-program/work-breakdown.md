@@ -18,7 +18,7 @@ Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementat
 | GR-05 | implemented (normal L2) | Idempotent fixture stop removes child, socket, and private directory after absence evidence; injected failure/retry remains open. |
 | DS-01 | implemented (L1 slice) | `sessions.v6` canonically hex-encodes exact declared argv and durable relay facts; external fixture checksums remain open. |
 | DS-02 | implemented (L1 slice) | `SessionRecord` durable launch fields round-trip in v6; v1-v5 sources preserve legacy (`None`) semantics. Admission and restart reconstruction remain DS-04..05/GR-04 work. |
-| DS-03 | in progress (L1 slice) | v1-v5 decoders migrate to v6 without deriving argv from fingerprints; transitional v5-fingerprint and rename/crash fixtures remain open. |
+| DS-03 | in progress (L1 slice) | v1-v5 decoders migrate to v6 without deriving argv from fingerprints; a declared v5 workload fingerprint fails closed. Versioned transitional and rename/crash fixtures remain open. |
 
 LD-01/LD-02 do not satisfy the R1 exit gate: no L2 delivery, replay, cleanup, or physical evidence
 exists yet.

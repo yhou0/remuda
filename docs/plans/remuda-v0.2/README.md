@@ -4,13 +4,16 @@ Status: active implementation plan
 
 Date: 2026-08-11
 
-Current checkpoint: R1 private launch descriptor. LD-01 (ADR), LD-02 (core validation/redaction),
+Current checkpoint: R1 private launch descriptor and its parallel R2 store groundwork. LD-01 (ADR), LD-02 (core validation/redaction),
 LD-03 (private canonical codec/framing), and LD-04 (diagnostic redaction) are implemented; the
 LD-05 fake relay boundary has L2 evidence, while Tart composition and L3 proof remain open.
 GR-01's pure one-workload relay state model is also implemented at L0; it is the required basis
 for replacing the legacy per-attach workload launch. GR-02's local Unix-socket fixture now has L2
 single-child and duplicate-bootstrap evidence; GR-03 adds L2 sequential attach/reconnect ownership
-evidence, while byte bridging and production integration remain open.
+evidence, while byte bridging and production integration remain open. DS-01/DS-02 now have L1
+v6-store evidence: durable launch facts and exact declared argv round-trip, v1-v5 records retain
+legacy semantics, and a v5 fingerprint that declares a workload fails closed rather than being
+reconstructed. Restart reconciliation and provider reconstruction remain open.
 
 ## Purpose
 

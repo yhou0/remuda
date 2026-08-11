@@ -1,6 +1,7 @@
 # Execution roadmap
 
-Status: active sequence — current increment R1 (LD-01/LD-02 complete at L0; R1 remains open)
+Status: active sequence — R1 remains open for Tart composition; parallel R2 v6-store groundwork
+has L1 evidence
 
 R0 timing checkpoint: BASE-01 is implemented. The fake guest-agent failure uses a phase-specific
 2-second command bound, while the dedicated 100ms `list` timeout test retains control-command

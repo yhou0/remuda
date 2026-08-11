@@ -40,13 +40,13 @@ stdio, or guest private file contents.
 |---|---|
 | v1-v4 | existing record semantics preserved; durable launch remains absent (`None`, meaning legacy); no relay claimed |
 | v5 record created without workload field | durable launch remains absent (`None`, meaning legacy); fingerprint preserved by version-aware comparison |
-| v5 record whose new working-tree fingerprint mentions workload | migration must use an explicit transitional fixture/version marker; never parse argv from fingerprint text |
+| v5 record whose fingerprint declares a workload | fail closed until an explicit transitional record/version marker can supply durable facts; never parse argv from fingerprint text |
 | malformed/oversized v6 workload | startup fails closed before provider reconciliation/admission |
 
-Because the current uncommitted implementation changed fingerprint content without adding durable
-argv, the implementation must choose one safe transition: introduce v6 before any release contains
-that shape, or add an explicit v5 transitional decoder fixture. It must not infer fields by splitting
-the fingerprint string.
+Because an older v5 record may contain a request fingerprint with a workload line but lacks durable
+argv/relay facts, the decoder detects that declared-workload condition only to reject migration. It
+does not split or reconstruct argv. A future compatibility path requires an explicit versioned
+transitional record shape and frozen fixture before it can accept such a source record.
 
 ## Write ordering
 
@@ -93,9 +93,9 @@ that phase. A provider or guest observation never overwrites immutable workload 
    round-trip the optional durable launch; every legacy decoder sets `durable_launch: None`, which
    means legacy semantics and never an implicit declared workload.
 3. v1-v5 migration and explicit transitional fixture. **Partially implemented at L1:** released
-   v1-v5 shapes migrate directly to v6 without inventing workload facts. The distinct
-   transitional-workload-fingerprint fixture is still required before any release that might have
-   written such a v5 record.
+   v1-v5 shapes without a declared workload migrate directly to v6 without inventing workload
+   facts. A v5 fingerprint that declares a workload now fails closed; a distinct versioned
+   transitional record fixture is still required before it can be migrated.
 4. exact lookup indexes/API.
 5. crash injection at every save edge.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
@@ -112,9 +112,10 @@ to `/bin/cat`.
   explicit workload kind without fingerprint parsing.
 - L1: `cargo test -p remudad store::file` covers v6 round-trips for non-ASCII metadata and exact
   declared argv, plus v1-v5 source migrations into owner-only `sessions.v6`; a v5 record retains
-  `durable_launch: None` and its attach verifier.
+  `durable_launch: None` and its attach verifier. A v5 fingerprint that declares a workload is
+  rejected without parsing its argv.
 - L1: `cargo test --workspace` passes 158 tests across 21 suites after the store migration.
-- Not yet claimed: stable external fixture checksums, the transitional v5 workload-fingerprint
+- Not yet claimed: stable external fixture checksums, the versioned transitional v5 workload
   fixture, save-crash coverage, restart reconciliation, or provider reconstruction.
 
 ## Acceptance gate
