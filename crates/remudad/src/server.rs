@@ -416,7 +416,7 @@ where
                     &request.request_id,
                     "StartSession",
                     v2_failure_class(result.failure),
-                    v2_operation_error_code("StartSession", &result.evidence),
+                    v2_operation_error_code("StartSession", result.failure, &result.evidence),
                     &result.evidence,
                 ),
             }
@@ -430,7 +430,7 @@ where
                     &request.request_id,
                     "StopSession",
                     v2_failure_class(result.failure),
-                    v2_operation_error_code("StopSession", &result.evidence),
+                    v2_operation_error_code("StopSession", result.failure, &result.evidence),
                     &result.evidence,
                 ),
             }
@@ -594,8 +594,16 @@ fn v2_failure_class(failure: Option<FailureClass>) -> &'static str {
     }
 }
 
-fn v2_operation_error_code(operation: &str, evidence: &str) -> &'static str {
-    if operation == "StartSession" && evidence.starts_with("idempotency key is already bound") {
+fn v2_operation_error_code(
+    operation: &str,
+    failure: Option<FailureClass>,
+    evidence: &str,
+) -> &'static str {
+    if failure == Some(FailureClass::CapacityBusy) {
+        "capacity_busy"
+    } else if operation == "StartSession"
+        && evidence.starts_with("idempotency key is already bound")
+    {
         "idempotency_conflict"
     } else if operation == "StartSession" && evidence.starts_with("bootstrap payload expired") {
         "bootstrap_expired"
@@ -638,7 +646,7 @@ impl std::error::Error for ServerError {}
 mod tests {
     use super::*;
     use crate::{MemoryStore, MockProvider, SessionStore};
-    use remuda_core::{AttachToken, AttemptId, SessionId, SessionPhase};
+    use remuda_core::{AttachToken, AttemptId, FailureClass, SessionId, SessionPhase};
     use remuda_wire::{LeaseRequest, encode_request};
     use std::net::Shutdown;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -679,6 +687,22 @@ mod tests {
             .expect("handler success");
         assert!(response.contains("OK\tSESSION"));
         assert!(response.ends_with("END\n"));
+    }
+
+    #[test]
+    fn capacity_busy_has_a_stable_operation_error_code() {
+        assert_eq!(
+            v2_operation_error_code(
+                "StartSession",
+                Some(FailureClass::CapacityBusy),
+                "host-local session capacity is exhausted"
+            ),
+            "capacity_busy"
+        );
+        assert_eq!(
+            v2_operation_error_code("StartSession", None, "unknown failure"),
+            "operation_failed"
+        );
     }
 
     #[test]

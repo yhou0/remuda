@@ -6,9 +6,13 @@ use remuda_wire::{
     V2WireError, parse_v2_request, parse_v2_request_length, parse_v2_response,
     validate_v2_response_request_id,
 };
+use remudad::{Daemon, MemoryStore, MockProvider, handle_connection};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 
 /// One successful decode-only corpus validation summary.
@@ -43,6 +47,118 @@ pub fn decode_only(root: impl AsRef<Path>) -> Result<DecodeOnlyReport, String> {
     Ok(DecodeOnlyReport {
         fixture_count: manifest.fixtures.len(),
     })
+}
+
+/// Executes the public capacity scenario through the real daemon UDS handler and Mock provider.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when the public corpus, UDS negotiation, daemon response, or
+/// provider-side-effect assertion does not match the pinned scenario.
+pub fn mock_daemon_capacity_scenario(root: impl AsRef<Path>) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/capacity-busy.json"))
+        .map_err(|error| format!("read capacity scenario: {error}"))?;
+    validate_decision_scenario(&bytes).map_err(|error| format!("capacity scenario: {error}"))?;
+    let scenario: DecisionScenario = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("decode capacity scenario: {error}"))?;
+
+    let provider = MockProvider::default();
+    let daemon = Daemon::new(provider.clone(), MemoryStore::default(), 1);
+    let first = call_mock_daemon_start(
+        &daemon,
+        "cf-capacity-first",
+        "att-cf-capacity-first",
+        "cf-capacity-first-001",
+    )?;
+    if !first.ok || first.error.is_some() {
+        return Err("capacity scenario first StartSession was not accepted".into());
+    }
+    let second = call_mock_daemon_start(
+        &daemon,
+        "cf-capacity-second",
+        "att-cf-capacity-second",
+        &scenario.request.idempotency_key,
+    )?;
+    let error = second
+        .error
+        .filter(|_| !second.ok && second.body.is_none())
+        .ok_or("capacity scenario second StartSession was not an operation error")?;
+    if error.operation != scenario.request.operation
+        || error.class != scenario.outcome.class
+        || error.code != "capacity_busy"
+        || error.retryable
+        || provider.create_calls() != 1
+    {
+        return Err(format!(
+            "capacity scenario daemon result did not match the pinned outcome: operation={} class={} code={} retryable={} creates={}",
+            error.operation,
+            error.class,
+            error.code,
+            error.retryable,
+            provider.create_calls()
+        ));
+    }
+    Ok(())
+}
+
+fn call_mock_daemon_start(
+    daemon: &Daemon<MockProvider, MemoryStore>,
+    request_id: &str,
+    attempt_id: &str,
+    idempotency_key: &str,
+) -> Result<remuda_wire::V2Response, String> {
+    let (mut client, server) =
+        UnixStream::pair().map_err(|error| format!("create UDS pair: {error}"))?;
+    let request = format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"{request_id}","operation":"StartSession","body":{{"attempt_id":"{attempt_id}","idempotency_key":"{idempotency_key}","image":{{"reference":"ghcr.io/example/macos","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required_capabilities":{{"os":"darwin","xcode":"16.4","simulator":"ios-18"}}}}}}"#
+    );
+    std::thread::scope(|scope| {
+        let server = scope.spawn(|| handle_connection(daemon, server));
+        write_control_frame(
+            &mut client,
+            r#"{"protocol":{"major":2,"minor":0},"request_id":"cf-mock-hello","operation":"Hello","body":{"client_name":"remuda-conformance","supported_versions":[{"major":2,"minor":0}]}}"#,
+        )?;
+        let hello = read_control_frame(&mut client)?;
+        let hello =
+            parse_v2_response(&hello).map_err(|_| "mock daemon Hello response was invalid")?;
+        if !hello.ok {
+            return Err("mock daemon Hello negotiation failed".into());
+        }
+        write_control_frame(&mut client, &request)?;
+        client
+            .shutdown(Shutdown::Write)
+            .map_err(|error| format!("finish mock daemon request: {error}"))?;
+        let response = read_control_frame(&mut client)?;
+        server
+            .join()
+            .map_err(|_| "mock daemon UDS handler panicked")?
+            .map_err(|error| format!("mock daemon UDS handler: {error}"))?;
+        parse_v2_response(&response).map_err(|_| "mock daemon response was invalid".into())
+    })
+}
+
+fn write_control_frame(stream: &mut UnixStream, json: &str) -> Result<(), String> {
+    let length = u32::try_from(json.len()).map_err(|_| "mock daemon request is too large")?;
+    stream
+        .write_all(&length.to_be_bytes())
+        .and_then(|()| stream.write_all(json.as_bytes()))
+        .map_err(|error| format!("write mock daemon frame: {error}"))
+}
+
+fn read_control_frame(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
+    let mut prefix = [0_u8; 4];
+    stream
+        .read_exact(&mut prefix)
+        .map_err(|error| format!("read mock daemon frame length: {error}"))?;
+    let length = remuda_wire::parse_v2_response_length(prefix)
+        .map_err(|_| "read mock daemon frame length: invalid response length")?;
+    let mut payload = vec![0_u8; length];
+    stream
+        .read_exact(&mut payload)
+        .map_err(|error| format!("read mock daemon frame body: {error}"))?;
+    Ok(payload)
 }
 
 fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
@@ -377,5 +493,15 @@ mod tests {
             ),
             Err("unexpected decision scenario")
         );
+    }
+
+    #[test]
+    fn mock_daemon_capacity_scenario_keeps_one_provider_resource() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("crate lives under workspace crates directory")
+            .join("conformance");
+        mock_daemon_capacity_scenario(root).expect("mock daemon capacity scenario passes");
     }
 }

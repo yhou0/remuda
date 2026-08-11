@@ -129,6 +129,7 @@ name = "remuda-conformance"
 version = "0.1.0"
 dependencies = [
  "remuda-wire",
+ "remudad",
  "serde",
  "serde_json",
  "sha2",

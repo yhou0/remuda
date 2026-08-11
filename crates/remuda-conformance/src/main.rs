@@ -5,10 +5,18 @@ fn main() {
     let result = match arguments.as_slice() {
         [command] if command == "decode-only" => remuda_conformance::decode_only(default_root()),
         [command, root] if command == "decode-only" => remuda_conformance::decode_only(root),
-        _ => Err("usage: remuda-conformance decode-only [CONFORMANCE_ROOT]".into()),
+        [command] if command == "mock-daemon" => {
+            remuda_conformance::mock_daemon_capacity_scenario(default_root())
+                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 1 })
+        }
+        [command, root] if command == "mock-daemon" => {
+            remuda_conformance::mock_daemon_capacity_scenario(root)
+                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 1 })
+        }
+        _ => Err("usage: remuda-conformance <decode-only|mock-daemon> [CONFORMANCE_ROOT]".into()),
     };
     match result {
-        Ok(report) => println!("decode-only: {} fixtures passed", report.fixture_count),
+        Ok(report) => println!("conformance: {} fixture mode passed", report.fixture_count),
         Err(error) => {
             eprintln!("remuda-conformance: {error}");
             std::process::exit(2);

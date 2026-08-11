@@ -19,3 +19,13 @@ cargo run -p remuda-conformance -- decode-only
 It validates the manifest version, relative fixture confinement, checksums, exact request frames,
 the declared typed parse/error outcomes, and the public typed decision mapping. It does not start
 a daemon in this L0 mode.
+
+Run the first UDS-backed scenario mode with:
+
+```text
+cargo run -p remuda-conformance -- mock-daemon
+```
+
+It validates the corpus first, then uses the real `remudad` UDS connection handler with one-slot
+`MockProvider` capacity. The pinned capacity scenario proves the second StartSession produces a
+typed `capacity_busy` response and does not create another provider resource.
