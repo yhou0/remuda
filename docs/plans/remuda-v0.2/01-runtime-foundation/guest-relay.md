@@ -145,8 +145,8 @@ permissions, symlinks, and secret scans.
   refusal. See the [local-fixture receipt](../../../evaluation-receipts/2026-08-11-gr02-local-relay-l2.md).
 - L2: the same fixture covers exact-attempt attachment, busy rejection, detach, and reconnect to
   the original PID; see the [attachment-ownership receipt](../../../evaluation-receipts/2026-08-11-gr03-attachment-ownership-l2.md).
-- Not yet claimed: a production guest relay, attachment bridge, reconnect, daemon restart
-  byte integrity, daemon restart reconciliation, symlink/owner mutation detection, bounded
+- Not yet claimed: a production guest relay, attachment bridge byte integrity, daemon restart
+  reconciliation, symlink/owner mutation detection, bounded
   output, cleanup retry, or physical behavior.
 
 ## Acceptance gate
