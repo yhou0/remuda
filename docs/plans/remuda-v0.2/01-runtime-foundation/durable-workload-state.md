@@ -107,7 +107,8 @@ that phase. A provider or guest observation never overwrites immutable workload 
    facts. A v5 fingerprint that declares a workload now fails closed; a distinct versioned
    transitional record fixture is still required before it can be migrated. The file store fsyncs
    its temporary file and parent directory after rename; a leftover v6 temporary file recovers
-   from the v5 source, while an existing v6 target wins over an old source.
+   from the v5 source, while a committed v6 target wins over old sources and removes an uncommitted
+   stale temporary on open.
 4. exact lookup indexes/API. **In progress at L1:** file decode rejects duplicate session,
    attempt, or idempotency identities instead of selecting an arbitrary record; both file and
    memory stores reject mutation of attempt, idempotency key, request fingerprint, workspace
@@ -133,9 +134,9 @@ to `/bin/cat`.
 - L1: `cargo test -p remudad store::file` covers v6 round-trips for non-ASCII metadata and exact
   declared argv, plus v1-v5 source migrations into owner-only `sessions.v6`; a v5 record retains
   `durable_launch: None` and its attach verifier. A v5 fingerprint that declares a workload is
-  rejected without parsing its argv. It also covers interrupted pre-rename migration recovery and
-  prefers a committed v6 target over a stale v5 source.
-- L1: `cargo test --workspace` passes 168 tests across 21 suites after the store migration,
+  rejected without parsing its argv. It also covers interrupted pre-rename migration recovery,
+  committed-v6 precedence, and stale-temporary removal on restart.
+- L1: `cargo test --workspace` passes 175 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or

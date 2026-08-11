@@ -9,7 +9,7 @@ use rustix::process::getuid;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -47,6 +47,7 @@ impl FileSessionStore {
             write_lock: Mutex::new(()),
         };
         store.migrate_legacy()?;
+        store.remove_stale_temporary()?;
         Self::restrict_existing_file(&store.path)?;
         Self::restrict_existing_file(&store.v5_path)?;
         Self::restrict_existing_file(&store.v4_path)?;
@@ -114,7 +115,7 @@ impl FileSessionStore {
     }
 
     fn persist(&self, records: &BTreeMap<SessionId, SessionRecord>) -> Result<(), StoreError> {
-        let temporary = self.path.with_extension("v6.tmp");
+        let temporary = self.temporary_path();
         let mut file = File::options()
             .write(true)
             .create(true)
@@ -130,6 +131,22 @@ impl FileSessionStore {
         file.sync_all().map_err(|error| io_error(&error))?;
         fs::rename(temporary, &self.path).map_err(|error| io_error(&error))?;
         sync_parent_directory(&self.path)
+    }
+
+    fn temporary_path(&self) -> PathBuf {
+        self.path.with_extension("v6.tmp")
+    }
+
+    fn remove_stale_temporary(&self) -> Result<(), StoreError> {
+        let temporary = self.temporary_path();
+        match fs::symlink_metadata(&temporary) {
+            Ok(metadata) if metadata.is_dir() => Err(StoreError(
+                "interrupted session-store temporary has an unsafe directory type".into(),
+            )),
+            Ok(_) => fs::remove_file(&temporary).map_err(|error| io_error(&error)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_error(&error)),
+        }
     }
 
     fn restrict_existing_file(path: &Path) -> Result<(), StoreError> {
@@ -1213,6 +1230,51 @@ mod tests {
         let store = FileSessionStore::open(&state_dir).expect("prefer committed v6 target");
         assert_eq!(store.all().expect("read committed v6 target"), vec![record]);
 
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
+    fn committed_v6_target_removes_an_uncommitted_stale_temporary() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("store-v6-stale-temp-{}", SessionId::new()));
+        fs::create_dir(&state_dir).expect("create temporary state directory");
+        let record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-v6-stale-temp".into(),
+            request_fingerprint: "v6-stale-temp".into(),
+            phase: SessionPhase::Running,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([14; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "v6-stale-temp".into(),
+        };
+        fs::write(
+            state_dir.join("sessions.v6"),
+            format!("{}\n", encode_v6_record(&record)),
+        )
+        .expect("write committed v6 target");
+        fs::write(
+            state_dir.join("sessions.v6.tmp"),
+            "uncommitted partial state",
+        )
+        .expect("write stale temporary");
+
+        let store = FileSessionStore::open(&state_dir).expect("open committed v6 target");
+
+        assert_eq!(store.all().expect("read committed v6 target"), vec![record]);
+        assert!(
+            !state_dir.join("sessions.v6.tmp").exists(),
+            "an uncommitted temporary must not survive a successful restart"
+        );
         fs::remove_dir_all(state_dir).expect("remove temporary state directory");
     }
 
