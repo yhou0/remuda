@@ -5,7 +5,7 @@
 
 #![allow(dead_code)] // GR-02 fixture is composed by Tart only after GR-03/GR-04 are ready.
 
-use remuda_core::{AttemptId, GuestRelayPhase, LaunchDescriptor, SessionId};
+use remuda_core::{AttachToken, AttemptId, GuestRelayPhase, LaunchDescriptor, SessionId};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -37,6 +37,8 @@ pub(crate) enum LocalRelayError {
     NotFound,
     /// Another caller already owns the fixture's one sequential attachment.
     AttachBusy,
+    /// The private bearer does not match the bootstrapped descriptor verifier.
+    Unauthorized,
     /// A private root or per-session path already existed or was unsafe.
     UnsafePrivatePath,
     /// The socket or declared workload child could not be created.
@@ -49,6 +51,7 @@ impl fmt::Display for LocalRelayError {
             Self::Conflict => "guest relay bootstrap conflicts with the existing session identity",
             Self::NotFound => "guest relay session identity does not exist",
             Self::AttachBusy => "guest relay already has an attached caller",
+            Self::Unauthorized => "guest relay attach bearer is not authorized",
             Self::UnsafePrivatePath => "guest relay private path is unsafe",
             Self::Infrastructure => "guest relay fixture infrastructure failed",
         })
@@ -198,6 +201,7 @@ impl LocalRelayFixture {
         &mut self,
         session_id: &SessionId,
         attempt_id: &AttemptId,
+        attach_token: &AttachToken,
     ) -> Result<LocalRelayAttachment, LocalRelayError> {
         let entry = self
             .entries
@@ -205,6 +209,9 @@ impl LocalRelayFixture {
             .ok_or(LocalRelayError::NotFound)?;
         if entry.descriptor.attempt_id() != attempt_id {
             return Err(LocalRelayError::Conflict);
+        }
+        if !entry.descriptor.attach_token_hash().matches(attach_token) {
+            return Err(LocalRelayError::Unauthorized);
         }
         if entry.phase == GuestRelayPhase::Attached {
             return Err(LocalRelayError::AttachBusy);
@@ -404,11 +411,15 @@ mod tests {
             30,
             AbsoluteGuestPath::parse("/Users/admin/remuda").expect("safe workspace"),
             WorkloadSpec::new(argv).expect("valid workload"),
-            remuda_core::AttachTokenHash::from_bytes([3; 32]),
+            attach_token().verifier(),
             None,
             RelayDescriptor::v1(),
         )
         .expect("valid descriptor")
+    }
+
+    fn attach_token() -> AttachToken {
+        AttachToken::from_random_bytes([3; 32])
     }
 
     #[test]
@@ -486,11 +497,28 @@ mod tests {
         };
         let wrong_attempt = AttemptId::parse("att-local-wrong").expect("valid attempt");
         assert!(matches!(
-            fixture.attach(descriptor.session_id(), &wrong_attempt),
+            fixture.attach(descriptor.session_id(), &wrong_attempt, &attach_token()),
             Err(LocalRelayError::Conflict)
         ));
+        assert!(matches!(
+            fixture.attach(
+                descriptor.session_id(),
+                descriptor.attempt_id(),
+                &AttachToken::from_random_bytes([4; 32]),
+            ),
+            Err(LocalRelayError::Unauthorized)
+        ));
+        assert_eq!(
+            fixture.inspect(descriptor.session_id()),
+            Some(GuestRelayPhase::Ready),
+            "an unauthorized caller must not claim the sequential attachment"
+        );
         let attachment = fixture
-            .attach(descriptor.session_id(), descriptor.attempt_id())
+            .attach(
+                descriptor.session_id(),
+                descriptor.attempt_id(),
+                &attach_token(),
+            )
             .expect("exact attach");
         assert_eq!(attachment.child_pid, child_pid);
         assert_eq!(
@@ -498,7 +526,11 @@ mod tests {
             Some(GuestRelayPhase::Attached)
         );
         assert!(matches!(
-            fixture.attach(descriptor.session_id(), descriptor.attempt_id()),
+            fixture.attach(
+                descriptor.session_id(),
+                descriptor.attempt_id(),
+                &attach_token(),
+            ),
             Err(LocalRelayError::AttachBusy)
         ));
         fixture
@@ -509,7 +541,11 @@ mod tests {
             Some(GuestRelayPhase::Ready)
         );
         let attachment = fixture
-            .attach(descriptor.session_id(), descriptor.attempt_id())
+            .attach(
+                descriptor.session_id(),
+                descriptor.attempt_id(),
+                &attach_token(),
+            )
             .expect("reconnect existing child");
         assert_eq!(attachment.child_pid, child_pid);
     }
@@ -525,7 +561,11 @@ mod tests {
             panic!("bootstrap starts cat");
         };
         let mut first = fixture
-            .attach(descriptor.session_id(), descriptor.attempt_id())
+            .attach(
+                descriptor.session_id(),
+                descriptor.attempt_id(),
+                &attach_token(),
+            )
             .expect("first attachment");
         first
             .stream
@@ -543,7 +583,11 @@ mod tests {
         drop(first);
 
         let mut second = fixture
-            .attach(descriptor.session_id(), descriptor.attempt_id())
+            .attach(
+                descriptor.session_id(),
+                descriptor.attempt_id(),
+                &attach_token(),
+            )
             .expect("second attachment");
         assert_eq!(second.child_pid, child_pid);
         second

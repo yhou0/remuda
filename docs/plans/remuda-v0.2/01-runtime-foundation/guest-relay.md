@@ -129,9 +129,10 @@ After daemon restart:
 3. provider fake-executable composition. **Implemented at host/fake-Tart L2 for attach admission:**
    declared attachment executes only the fixed relay `attach` entrypoint, sends the bounded private
    proof, requires its exact acknowledgement before exposing a byte bridge, and never re-executes
-   workload argv. The local fixture separately authenticates exact session/attempt identity,
-   permits one sequential attachment, returns detach to `Ready`, and reuses the original child PID.
-   Guest-side bearer verification, persistent relay endpoint, and physical composition remain open.
+   workload argv. The local fixture separately authenticates the exact session/attempt and raw
+   bearer against the bootstrapped descriptor verifier, permits one sequential attachment, returns
+   detach to `Ready`, and reuses the original child PID. Persistent relay endpoint composition and
+   physical proof remain open.
 4. stop and descriptor removal. **Implemented at L2 for normal cleanup:** stop first marks the
    fixture `Stopping`, retains it on child/private-path failures, then removes the child/socket/
    directory only after absence evidence. Failure injection and descriptor-file removal remain open.
@@ -153,15 +154,16 @@ permissions, symlinks, and secret scans.
   conflict outcomes, no-side-effect inspection, owner-only directory/socket modes, and root-path
   refusal. See the [local-fixture receipt](../../../evaluation-receipts/2026-08-11-gr02-local-relay-l2.md).
 - L2: the same fixture covers exact-attempt attachment, busy rejection, detach, and reconnect to
-  the original PID plus binary `cat` echo across reconnect; see the
+  the original PID plus binary `cat` echo across reconnect. It rejects a wrong private bearer
+  without consuming the sequential attachment slot; see the
   [attachment-ownership receipt](../../../evaluation-receipts/2026-08-11-gr03-attachment-ownership-l2.md).
 - L2 host/fake-Tart: `cargo test -p remudad relay_attach` and `tart::tests` cover canonical bounded
   private proof delivery, exact acknowledgement gating, identity mismatch refusal, byte bridging,
   and fixed-entrypoint argv; see the [private attach receipt](../../../evaluation-receipts/2026-08-11-gr03-private-relay-attach-l2.md).
 - L2: normal and repeated `stop` remove the child/socket/private directory; failure-injection and
   physical cleanup proof remain open.
-- Not yet claimed: guest-side bearer verification, a production guest relay, attachment bridge byte
-  integrity across a persistent endpoint, daemon restart reconciliation, symlink/owner mutation detection, bounded
+- Not yet claimed: a production guest relay, attachment bridge byte integrity across a persistent
+  endpoint, daemon restart reconciliation, symlink/owner mutation detection, bounded
   output, cleanup retry, or physical behavior.
 
 ## Acceptance gate
