@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"terminal_workload_failure","request":{"operation":"StartSession","idempotency_key":"cf-terminal-workload-failure-001"},"outcome":{"class":"terminal_workload_failure","required_action":"record_terminal_outcome","forbidden_action":"transparent_replacement","provider_creates":0}}

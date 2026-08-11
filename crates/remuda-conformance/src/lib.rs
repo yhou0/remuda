@@ -234,18 +234,25 @@ fn validate_decision_mapping(bytes: &[u8]) -> Result<(), &'static str> {
 
 fn validate_decision_scenario(bytes: &[u8]) -> Result<(), &'static str> {
     let scenario: DecisionScenario = serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
-    if scenario.schema_version != 1
-        || scenario.scenario != "capacity_busy"
-        || scenario.request.operation != "StartSession"
-        || scenario.request.idempotency_key != "cf-capacity-001"
-        || scenario.outcome.class != "capacity_busy"
-        || scenario.outcome.required_action != "wait_or_requeue"
-        || scenario.outcome.forbidden_action != "fallback_provider"
-        || scenario.outcome.provider_creates != 0
-    {
-        return Err("unexpected capacity-busy scenario");
-    }
-    Ok(())
+    let expected = EXPECTED_DECISION_MAPPING
+        .iter()
+        .find(|(class, _, _)| *class == scenario.scenario)
+        .ok_or("unsupported decision scenario")?;
+    let expected_operation = match scenario.scenario.as_str() {
+        "stopping" => "StopSession",
+        "provider_loss" => "InspectSessions",
+        _ => "StartSession",
+    };
+    let expected_key = format!("cf-{}-001", scenario.scenario.replace('_', "-"));
+    (scenario.schema_version == 1
+        && scenario.request.operation == expected_operation
+        && scenario.request.idempotency_key == expected_key
+        && scenario.outcome.class == expected.0
+        && scenario.outcome.required_action == expected.1
+        && scenario.outcome.forbidden_action == expected.2
+        && scenario.outcome.provider_creates == 0)
+        .then_some(())
+        .ok_or("unexpected decision scenario")
 }
 
 #[derive(Deserialize)]
@@ -339,7 +346,10 @@ mod tests {
             .nth(2)
             .expect("crate lives under workspace crates directory")
             .join("conformance");
-        assert_eq!(decode_only(root), Ok(DecodeOnlyReport { fixture_count: 9 }));
+        assert_eq!(
+            decode_only(root),
+            Ok(DecodeOnlyReport { fixture_count: 15 })
+        );
     }
 
     #[test]
@@ -363,9 +373,9 @@ mod tests {
     fn decision_scenario_rejects_a_capacity_outcome_that_creates_another_provider() {
         assert_eq!(
             validate_decision_scenario(
-                br#"{"schema_version":1,"scenario":"capacity_busy","request":{"operation":"StartSession","idempotency_key":"cf-capacity-001"},"outcome":{"class":"capacity_busy","required_action":"wait_or_requeue","forbidden_action":"fallback_provider","provider_creates":1}}"#,
+                br#"{"schema_version":1,"scenario":"capacity_busy","request":{"operation":"StartSession","idempotency_key":"cf-capacity-busy-001"},"outcome":{"class":"capacity_busy","required_action":"wait_or_requeue","forbidden_action":"fallback_provider","provider_creates":1}}"#,
             ),
-            Err("unexpected capacity-busy scenario")
+            Err("unexpected decision scenario")
         );
     }
 }

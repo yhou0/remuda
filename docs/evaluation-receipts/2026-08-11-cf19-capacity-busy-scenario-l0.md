@@ -10,7 +10,7 @@
   - `cargo clippy -p remuda-conformance --all-targets -- -D warnings` passed.
   - `cargo test --workspace --no-fail-fast` passed (211 tests across 28 suites).
 - Evidence: `scenarios/capacity-busy.json` SHA-256 is
-  `962407553f18cce459cb436b9d22fd63857f2ae74469301de166dc586a956cd9`; the decoder rejects a
+  `92e73ce9b36967c0380cd8f1b3d518dd9306134c2b705b9e5d864a2ac05be12c`; the decoder rejects a
   mutation to `provider_creates: 1` rather than treating it as a valid capacity outcome.
 - Not covered: mock-daemon execution, response-loss/replay, attach/reconnect, physical provider
   effects, and independent-client evidence.

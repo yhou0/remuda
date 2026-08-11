@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"transient_before_side_effects","request":{"operation":"StartSession","idempotency_key":"cf-transient-before-side-effects-001"},"outcome":{"class":"transient_before_side_effects","required_action":"bounded_identical_retry","forbidden_action":"new_attempt","provider_creates":0}}

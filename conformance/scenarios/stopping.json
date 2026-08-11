@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"stopping","request":{"operation":"StopSession","idempotency_key":"cf-stopping-001"},"outcome":{"class":"stopping","required_action":"retry_same_cleanup","forbidden_action":"release_capacity","provider_creates":0}}

@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"author_actionable","request":{"operation":"StartSession","idempotency_key":"cf-author-actionable-001"},"outcome":{"class":"author_actionable","required_action":"surface_correction","forbidden_action":"retry_unchanged","provider_creates":0}}

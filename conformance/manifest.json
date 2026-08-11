@@ -64,7 +64,43 @@
       "id": "CF-019-capacity-busy",
       "kind": "l0_decision_scenario",
       "path": "scenarios/capacity-busy.json",
-      "sha256": "962407553f18cce459cb436b9d22fd63857f2ae74469301de166dc586a956cd9"
+      "sha256": "92e73ce9b36967c0380cd8f1b3d518dd9306134c2b705b9e5d864a2ac05be12c"
+    },
+    {
+      "id": "CF-019-author-actionable",
+      "kind": "l0_decision_scenario",
+      "path": "scenarios/author-actionable.json",
+      "sha256": "e9a6f06202d132d17b2eadd2393721b20ace59c6eea2faa348ce8bb9dde3b0e5"
+    },
+    {
+      "id": "CF-020-transient-before-side-effects",
+      "kind": "l0_decision_scenario",
+      "path": "scenarios/transient-before-side-effects.json",
+      "sha256": "e3db325647eec0db37994144d3fbe3e0824e77770cf5522be03ac0b6a76d2e6d"
+    },
+    {
+      "id": "CF-020-uncertain-after-side-effects",
+      "kind": "l0_decision_scenario",
+      "path": "scenarios/uncertain-after-side-effects.json",
+      "sha256": "d2dd28398b6ede192f0d72199c12e53542947be79d38fc03183d07f4ee6913c2"
+    },
+    {
+      "id": "CF-021-terminal-workload-failure",
+      "kind": "l0_decision_scenario",
+      "path": "scenarios/terminal-workload-failure.json",
+      "sha256": "53de1eb7323072cf72233a1eab3fe75b21052fca6267451989b6b3ad97446d60"
+    },
+    {
+      "id": "CF-022-stopping",
+      "kind": "l0_decision_scenario",
+      "path": "scenarios/stopping.json",
+      "sha256": "fd05a816dfc3188203f6811684733613c2aabd193981f87de17e81bfca0a4fa1"
+    },
+    {
+      "id": "CF-023-provider-loss",
+      "kind": "l0_decision_scenario",
+      "path": "scenarios/provider-loss.json",
+      "sha256": "1fe265af112c23fc8ab8ea0ab66d2547e5e5d9b1af4839dfa260da43e2252023"
     }
   ]
 }

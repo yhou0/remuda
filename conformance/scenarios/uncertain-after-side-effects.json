@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"uncertain_after_side_effects","request":{"operation":"StartSession","idempotency_key":"cf-uncertain-after-side-effects-001"},"outcome":{"class":"uncertain_after_side_effects","required_action":"reconcile_exact_attempt","forbidden_action":"new_start","provider_creates":0}}
