@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "protocol": { "major": 2, "minor": 0 },
+  "fixtures": [
+    {
+      "id": "CF-001",
+      "kind": "v2_control_request",
+      "path": "wire/requests/hello-v2.json",
+      "frame_hex_path": "wire/frames/hello-v2.hex",
+      "sha256": "b61a24758d81cd4d63217fabe3cd4af1912fc1b47a09a5b48239a014967464af"
+    },
+    {
+      "id": "CF-004",
+      "kind": "v2_control_malformed",
+      "path": "wire/malformed/hello-unknown-field.json",
+      "expected_error": "malformed_request",
+      "sha256": "cbbd0af65923bf8dc8da42c251d6307bb8c6e341fd46e176648ad25144b1e220"
+    }
+  ]
+}
