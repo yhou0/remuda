@@ -3,8 +3,9 @@ use crate::{
     relay_bootstrap::deliver_descriptor_to,
 };
 use remuda_core::{
-    CapabilitySet, CreatedSession, DoctorCheck, Durability, Isolation, Provider, ProviderError,
-    ProviderEvent, ProviderSession, RelayDescriptor, SessionId, SessionPhase, SessionSpec,
+    CapabilitySet, CreatedSession, DoctorCheck, Durability, GuestRelayPhase, Isolation, Provider,
+    ProviderError, ProviderEvent, ProviderSession, RelayDescriptor, RelayInspection, SessionId,
+    SessionPhase, SessionSpec,
 };
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::BTreeMap;
@@ -530,6 +531,15 @@ impl Provider for TartProvider {
         Ok(vec![])
     }
 
+    fn inspect_relay(&self, id: &SessionId) -> Result<RelayInspection, ProviderError> {
+        if !self.exists(id)? {
+            return Err(ProviderError::NotFound);
+        }
+        let name = Self::vm_name(id);
+        let output = self.execute(&["exec", &name, RELAY_BOOTSTRAP_PATH, "inspect"])?;
+        parse_relay_inspection(&output)
+    }
+
     fn attach(
         &self,
         id: &SessionId,
@@ -628,6 +638,38 @@ fn workload_for_attachment(
             Ok(Some(workload.clone()))
         }
     }
+}
+
+fn parse_relay_inspection(output: &str) -> Result<RelayInspection, ProviderError> {
+    let line = output.strip_suffix('\n').unwrap_or(output);
+    if line.is_empty() || line.contains('\n') || line.contains('\r') {
+        return Err(ProviderError::Unavailable(
+            "guest relay inspect returned an invalid response shape".into(),
+        ));
+    }
+    let fields = line.split(' ').collect::<Vec<_>>();
+    let [kind, version, session_id, attempt_id, relay_identity, phase] = fields.as_slice() else {
+        return Err(ProviderError::Unavailable(
+            "guest relay inspect returned an invalid response shape".into(),
+        ));
+    };
+    if *kind != "REMUDA_RELAY_INSPECT" || *version != "v1" {
+        return Err(ProviderError::Unavailable(
+            "guest relay inspect returned an unsupported response version".into(),
+        ));
+    }
+    Ok(RelayInspection {
+        session_id: SessionId::parse(*session_id).map_err(|_| {
+            ProviderError::Unavailable("guest relay inspect returned an invalid session ID".into())
+        })?,
+        attempt_id: remuda_core::AttemptId::parse(*attempt_id).map_err(|_| {
+            ProviderError::Unavailable("guest relay inspect returned an invalid attempt ID".into())
+        })?,
+        relay_identity: (*relay_identity).to_owned(),
+        phase: GuestRelayPhase::parse(phase).ok_or_else(|| {
+            ProviderError::Unavailable("guest relay inspect returned an invalid phase".into())
+        })?,
+    })
 }
 
 struct CapturedOutput {
@@ -822,6 +864,61 @@ mod tests {
         assert!(matches!(timeout, Err(ProviderError::InvalidRequest(_))));
         let output = TartProvider::new(fake.config(Duration::from_secs(1), 1_048_577));
         assert!(matches!(output, Err(ProviderError::InvalidRequest(_))));
+    }
+
+    #[test]
+    fn relay_inspection_parser_requires_one_exact_non_secret_v1_line() {
+        assert_eq!(
+            parse_relay_inspection(
+                "REMUDA_RELAY_INSPECT v1 ses_fake_tart att-fake-tart relay-ses_fake_tart ready\n",
+            ),
+            Ok(RelayInspection {
+                session_id: session_id(),
+                attempt_id: AttemptId::parse("att-fake-tart").expect("valid attempt"),
+                relay_identity: "relay-ses_fake_tart".into(),
+                phase: GuestRelayPhase::Ready,
+            })
+        );
+        assert!(matches!(
+            parse_relay_inspection("REMUDA_RELAY_INSPECT v1 ses_fake_tart att-fake-tart relay failed\nextra"),
+            Err(ProviderError::Unavailable(evidence)) if evidence.contains("shape")
+        ));
+        assert!(matches!(
+            parse_relay_inspection("REMUDA_RELAY_INSPECT v1 ses_fake_tart att-fake-tart relay unknown\n"),
+            Err(ProviderError::Unavailable(evidence)) if evidence.contains("phase")
+        ));
+    }
+
+    #[test]
+    fn tart_relay_inspection_uses_only_the_fixed_guest_entrypoint() {
+        let fake = FakeTart::new(
+            r#"#!/bin/sh
+for argument in "$@"; do
+  printf '%s\n' "$argument" >> "$0.calls"
+done
+printf '%s\n' -- >> "$0.calls"
+case "$1" in
+  list) printf '%s\n' remuda-ses_fake_tart ;;
+  exec)
+    if [ "$3" = "/usr/local/libexec/remuda-relay" ] && [ "$4" = "inspect" ]; then
+      printf '%s\n' 'REMUDA_RELAY_INSPECT v1 ses_fake_tart att-fake-tart relay-ses_fake_tart ready'
+    fi
+    ;;
+esac
+"#,
+        );
+        let provider = TartProvider::new(fake.config(Duration::from_secs(5), 1024))
+            .expect("valid Tart config");
+
+        let inspection = provider
+            .inspect_relay(&session_id())
+            .expect("inspect relay");
+
+        assert_eq!(inspection.session_id, session_id());
+        assert_eq!(inspection.phase, GuestRelayPhase::Ready);
+        assert!(fake.calls().contains(
+            "exec\nremuda-ses_fake_tart\n/usr/local/libexec/remuda-relay\ninspect\n--\n"
+        ));
     }
 
     #[test]

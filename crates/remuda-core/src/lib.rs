@@ -24,7 +24,7 @@ pub use launch_descriptor::{
 };
 pub use provider::{
     BootstrapDelivery, Checkpoint, CreatedSession, DoctorCheck, Provider, ProviderAttachment,
-    ProviderError, ProviderEvent, ProviderSession,
+    ProviderError, ProviderEvent, ProviderSession, RelayInspection,
 };
 pub use relay::GuestRelayPhase;
 pub use session::{

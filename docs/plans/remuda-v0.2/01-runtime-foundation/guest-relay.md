@@ -136,7 +136,14 @@ After daemon restart:
 4. stop and descriptor removal. **Implemented at L2 for normal cleanup:** stop first marks the
    fixture `Stopping`, retains it on child/private-path failures, then removes the child/socket/
    directory only after absence evidence. Failure injection and descriptor-file removal remain open.
-5. durable inspect and restart reconciliation;
+5. durable inspect and restart reconciliation. **Started at L1/L2:** the provider contract exposes
+   no-side-effect relay inspection evidence (session, attempt, relay identity, and relay phase).
+   During restart, a declared `Booting`/`Running` record is retained only when all immutable facts
+   match and the relay reports `Ready` or `Attached`; a `Starting` durable launch is promoted to
+   `Ready` from that exact evidence. Missing, unsupported, terminal, or mismatched inspection
+   evidence compensates the VM instead of relaunching. Tart invokes only the fixed `inspect`
+   entrypoint and strictly parses its v1 response in fake-Tart tests. Physical guest inspection,
+   stable endpoint reconnection, and Running attach proof remain open.
 6. Tart image integration;
 7. physical reconnect, loss, and cleanup receipts.
 
@@ -160,10 +167,14 @@ permissions, symlinks, and secret scans.
 - L2 host/fake-Tart: `cargo test -p remudad relay_attach` and `tart::tests` cover canonical bounded
   private proof delivery, exact acknowledgement gating, identity mismatch refusal, byte bridging,
   and fixed-entrypoint argv; see the [private attach receipt](../../../evaluation-receipts/2026-08-11-gr03-private-relay-attach-l2.md).
+- L1/L2 relay inspection: matching declared relay evidence promotes a durable `starting` launch
+  without another create, while a mismatched attempt is compensated. Tart uses only fixed
+  `remuda-relay inspect` argv and rejects malformed/unknown-phase responses; see the
+  [inspection receipt](../../../evaluation-receipts/2026-08-11-gr04-relay-inspection-l2.md).
 - L2: normal and repeated `stop` remove the child/socket/private directory; failure-injection and
   physical cleanup proof remain open.
-- Not yet claimed: a production guest relay, attachment bridge byte integrity across a persistent
-  endpoint, daemon restart reconciliation, symlink/owner mutation detection, bounded
+- Not yet claimed: production guest inspection, a production guest relay, attachment bridge byte
+  integrity across a persistent endpoint, daemon restart reattachment, symlink/owner mutation detection, bounded
   output, cleanup retry, or physical behavior.
 
 ## Acceptance gate

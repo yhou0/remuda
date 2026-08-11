@@ -127,7 +127,8 @@ that phase. A provider or guest observation never overwrites immutable workload 
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
    **Implemented at L1 for Tart attachment:** the daemon passes the durable launch to the provider,
    which validates the durable workspace before invoking Tart. Declared attach now uses only the
-   fixed relay entrypoint, but guest-side relay state and restart reconstruction are still GR-04 work.
+   fixed relay entrypoint. A declared restart now requires exact relay inspection evidence before
+   retaining the VM; guest-side physical inspection and reattachment are still GR-04 work.
 
 ## Required tests
 
@@ -145,7 +146,7 @@ to `/bin/cat`.
   rejected without parsing its argv. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, stale-temporary removal on restart, and recovery from a simulated
   pre- or post-rename persistence failure.
-- L1: `cargo test --workspace` passes 184 tests across 21 suites after the store migration,
+- L1: `cargo test --workspace` passes 188 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
@@ -173,10 +174,13 @@ to `/bin/cat`.
   for that declared record and fences the configured guest workspace before any Tart command.
 - L2 fake Tart: the fixed relay bootstrap sends the private descriptor after guest-agent readiness;
   exact acknowledgement advances durable launch status from `starting` to `ready`.
+- L1/L2: restart retains a declared VM only after provider relay inspection proves exact
+  session/attempt/relay-identity plus a `Ready`/`Attached` relay state. Exact inspection can promote
+  durable `starting` to `ready`; missing or mismatched evidence triggers compensation, never launch.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
   workload fixture, pre-write injection, non-memory crash/compensation evidence,
-  relay-ready persistence, full daemon
-  restart reconciliation, or relay-based single-workload attach/reconnect.
+  physical relay inspection, full daemon restart reattachment, or relay-based single-workload
+  attach/reconnect.
 
 ## Acceptance gate
 

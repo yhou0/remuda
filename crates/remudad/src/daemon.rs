@@ -526,6 +526,37 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             .collect();
         let mut changed = Vec::new();
         for mut record in self.store.all()? {
+            if provider_ids.contains(&record.id)
+                && matches!(record.phase, SessionPhase::Booting | SessionPhase::Running)
+                && record.durable_launch.is_some()
+            {
+                let relay_is_healthy = self
+                    .provider
+                    .inspect_relay(&record.id)
+                    .is_ok_and(|inspection| relay_inspection_matches(&record, &inspection));
+                if relay_is_healthy {
+                    if let Some(launch) = record.durable_launch.as_mut() {
+                        if launch.status == DurableLaunchStatus::Starting {
+                            launch.status = DurableLaunchStatus::Ready;
+                            self.store.save(record.clone())?;
+                            changed.push(record.id);
+                        }
+                    }
+                    continue;
+                }
+                // A declared workload may be retained after restart only if the fixed relay proves
+                // its exact immutable identity and a stream-safe state. VM existence alone cannot
+                // prove that the original child survived, so compensate instead of relaunching.
+                record.phase = SessionPhase::Stopping;
+                self.store.save(record.clone())?;
+                self.cleanup_provider_resource(&mut record)
+                    .map_err(provider_store_error)?;
+                record.phase = SessionPhase::Destroyed;
+                self.store.save(record.clone())?;
+                self.discard_initial_credentials(&record.id);
+                changed.push(record.id);
+                continue;
+            }
             if matches!(
                 record.phase,
                 SessionPhase::Accepted
@@ -772,6 +803,23 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             Err(error) => Err(error),
         }
     }
+}
+
+fn relay_inspection_matches(
+    record: &SessionRecord,
+    inspection: &remuda_core::RelayInspection,
+) -> bool {
+    let Some(launch) = record.durable_launch.as_ref() else {
+        return false;
+    };
+    launch.status != DurableLaunchStatus::Terminal
+        && inspection.session_id == record.id
+        && inspection.attempt_id == record.attempt_id
+        && inspection.relay_identity == launch.relay_identity
+        && matches!(
+            inspection.phase,
+            remuda_core::GuestRelayPhase::Ready | remuda_core::GuestRelayPhase::Attached
+        )
 }
 
 fn now_epoch_millis() -> u64 {

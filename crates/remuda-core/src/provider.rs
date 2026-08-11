@@ -1,6 +1,6 @@
 use crate::{
     AbsoluteGuestPath, AttachToken, AttachTokenHash, AttemptId, BootstrapMetadata, BootstrapSecret,
-    CapabilitySet, DurableLaunch, SessionId, SessionPhase, SessionSpec,
+    CapabilitySet, DurableLaunch, GuestRelayPhase, SessionId, SessionPhase, SessionSpec,
 };
 use std::os::unix::net::UnixStream;
 
@@ -112,6 +112,18 @@ pub trait Provider: Send + Sync {
     ///
     /// Returns provider-specific event polling failures.
     fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError>;
+    /// Inspects one fixed guest relay without starting a workload or opening an attachment stream.
+    ///
+    /// The daemon compares this non-secret evidence to its immutable session, attempt, and relay
+    /// facts during restart reconciliation. Providers without a stable guest relay endpoint return
+    /// [`ProviderError::Unsupported`].
+    ///
+    /// # Errors
+    ///
+    /// Returns provider-specific inspection failures.
+    fn inspect_relay(&self, _id: &SessionId) -> Result<RelayInspection, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
     /// Opens a workload stream after the provider has proved the exact immutable attempt it owns.
     ///
     /// The returned producer identity is checked by the daemon before any client bytes are
@@ -225,4 +237,17 @@ pub struct ProviderSession {
     pub id: SessionId,
     /// Provider-observed lifecycle phase.
     pub phase: SessionPhase,
+}
+
+/// Non-secret guest-relay evidence returned by a no-side-effect provider inspection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RelayInspection {
+    /// Session identity claimed by the guest relay.
+    pub session_id: SessionId,
+    /// Immutable attempt identity claimed by the guest relay.
+    pub attempt_id: AttemptId,
+    /// Durable relay identity claimed by the guest relay.
+    pub relay_identity: String,
+    /// Current relay state, not a host lifecycle authority by itself.
+    pub phase: GuestRelayPhase,
 }

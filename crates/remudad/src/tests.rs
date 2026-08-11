@@ -2,13 +2,14 @@ use super::*;
 use remuda_core::{
     AbsoluteGuestPath, AttachToken, AttachTokenHash, AttemptId, BootstrapDelivery,
     BootstrapDeliveryStatus, BootstrapMetadata, BootstrapSecret, CapabilitySet, CreatedSession,
-    DoctorCheck, FailureClass, Provider, ProviderAttachment, ProviderError, ProviderEvent,
-    ProviderSession, SessionId, SessionPhase, SessionRecord, SessionSpec, WorkloadSpec,
-    WorkspaceRoot,
+    DoctorCheck, FailureClass, GuestRelayPhase, Provider, ProviderAttachment, ProviderError,
+    ProviderEvent, ProviderSession, RelayInspection, SessionId, SessionPhase, SessionRecord,
+    SessionSpec, WorkloadSpec, WorkspaceRoot,
 };
+use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
@@ -177,6 +178,173 @@ fn relay_acknowledgement_advances_the_durable_launch_status_to_ready() {
         remuda_core::DurableLaunchStatus::Ready
     );
     assert_eq!(store.all().expect("durable record"), vec![record]);
+}
+
+#[derive(Clone)]
+struct RelayInspectionProvider {
+    inner: MockProvider,
+    relay_ready_on_create: bool,
+    inspections: Arc<Mutex<BTreeMap<SessionId, RelayInspection>>>,
+}
+
+impl RelayInspectionProvider {
+    fn new(relay_ready_on_create: bool) -> Self {
+        Self {
+            inner: MockProvider::default(),
+            relay_ready_on_create,
+            inspections: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    fn replace_inspection(&self, inspection: RelayInspection) {
+        self.inspections
+            .lock()
+            .expect("relay inspection test state")
+            .insert(inspection.session_id.clone(), inspection);
+    }
+}
+
+impl Provider for RelayInspectionProvider {
+    fn name(&self) -> &'static str {
+        "relay-inspection"
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.inner.capabilities()
+    }
+
+    fn doctor(&self) -> Vec<DoctorCheck> {
+        self.inner.doctor()
+    }
+
+    fn declared_guest_workspace(
+        &self,
+        spec: &SessionSpec,
+    ) -> Result<AbsoluteGuestPath, ProviderError> {
+        self.inner.declared_guest_workspace(spec)
+    }
+
+    fn create(
+        &self,
+        id: &SessionId,
+        spec: &SessionSpec,
+        attach_token_hash: &AttachTokenHash,
+    ) -> Result<CreatedSession, ProviderError> {
+        let mut created = self.inner.create(id, spec, attach_token_hash)?;
+        created.relay_ready = self.relay_ready_on_create;
+        self.inspections
+            .lock()
+            .map_err(|_| {
+                ProviderError::Unavailable("relay inspection test state is unavailable".into())
+            })?
+            .insert(
+                id.clone(),
+                RelayInspection {
+                    session_id: id.clone(),
+                    attempt_id: spec.attempt_id.clone(),
+                    relay_identity: format!("relay-{id}"),
+                    phase: GuestRelayPhase::Ready,
+                },
+            );
+        Ok(created)
+    }
+
+    fn stop(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.inner.stop(id)
+    }
+
+    fn destroy(&self, id: &SessionId) -> Result<(), ProviderError> {
+        self.inner.destroy(id)
+    }
+
+    fn list(&self) -> Result<Vec<ProviderSession>, ProviderError> {
+        self.inner.list()
+    }
+
+    fn poll_events(&self) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.inner.poll_events()
+    }
+
+    fn inspect_relay(&self, id: &SessionId) -> Result<RelayInspection, ProviderError> {
+        self.inspections
+            .lock()
+            .map_err(|_| {
+                ProviderError::Unavailable("relay inspection test state is unavailable".into())
+            })?
+            .get(id)
+            .cloned()
+            .ok_or(ProviderError::NotFound)
+    }
+}
+
+#[test]
+fn restart_promotes_a_matching_declared_relay_without_relaunching_the_workload() {
+    let provider = RelayInspectionProvider::new(false);
+    let store = MemoryStore::default();
+    let first = Daemon::new(provider.clone(), store.clone(), 1);
+    let record = first
+        .request(&declared_workload_spec(), "relay-inspect-start")
+        .value
+        .expect("declared workload admitted");
+    assert_eq!(
+        record
+            .durable_launch
+            .as_ref()
+            .expect("durable launch")
+            .status,
+        remuda_core::DurableLaunchStatus::Starting
+    );
+
+    let restarted = Daemon::new(provider.clone(), store.clone(), 1);
+    assert_eq!(
+        restarted.reconcile().expect("inspect matching relay"),
+        vec![record.id.clone()]
+    );
+    assert_eq!(provider.inner.create_calls(), 1);
+    assert_eq!(provider.inner.list().expect("provider retained").len(), 1);
+    let retained = store.all().expect("read retained record");
+    assert_eq!(retained[0].phase, SessionPhase::Booting);
+    assert_eq!(
+        retained[0]
+            .durable_launch
+            .as_ref()
+            .expect("durable launch")
+            .status,
+        remuda_core::DurableLaunchStatus::Ready
+    );
+}
+
+#[test]
+fn restart_compensates_a_declared_workload_when_relay_identity_is_not_exact() {
+    let provider = RelayInspectionProvider::new(true);
+    let store = MemoryStore::default();
+    let first = Daemon::new(provider.clone(), store.clone(), 1);
+    let record = first
+        .request(&declared_workload_spec(), "relay-inspect-mismatch-start")
+        .value
+        .expect("declared workload admitted");
+    provider.replace_inspection(RelayInspection {
+        session_id: record.id.clone(),
+        attempt_id: AttemptId::parse("att-relay-inspection-other").expect("valid wrong attempt"),
+        relay_identity: record
+            .durable_launch
+            .as_ref()
+            .expect("durable launch")
+            .relay_identity
+            .clone(),
+        phase: GuestRelayPhase::Ready,
+    });
+
+    let restarted = Daemon::new(provider.clone(), store.clone(), 1);
+    assert_eq!(
+        restarted.reconcile().expect("compensate mismatched relay"),
+        vec![record.id.clone()]
+    );
+    assert!(provider.inner.list().expect("provider cleaned").is_empty());
+    assert_eq!(
+        store.all().expect("read compensated record")[0].phase,
+        SessionPhase::Destroyed
+    );
 }
 
 #[test]
