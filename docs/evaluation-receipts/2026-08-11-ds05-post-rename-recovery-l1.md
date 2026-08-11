@@ -6,9 +6,11 @@
   old state remains authoritative: reopening reads the newly committed v6 record.
 - Commands/results:
   - `cargo test -p remudad pre_write_failure_retains --no-fail-fast` passed (1 focused test).
+  - `cargo test -p remudad reopen_reconciles_a_post_commit_file_provisioning --no-fail-fast`
+    passed (1 focused test).
   - `cargo test -p remudad store::file --no-fail-fast` passed (23 focused tests).
   - `cargo clippy --workspace --all-targets -- -D warnings` passed.
-  - `cargo test --workspace --no-fail-fast` passed (189 tests across 21 suites).
+  - `cargo test --workspace --no-fail-fast` passed (193 tests across 21 suites).
 - Evidence: a failure before temporary-file creation leaves the Accepted record authoritative and
   leaves no `sessions.v6.tmp`; reopening reads that exact Accepted record.
 - Evidence: an Accepted record is written, its Provisioning replacement hits the injected
@@ -17,12 +19,15 @@
   removes the incomplete temporary rather than accepting the Provisioning replacement.
 - Evidence: a daemon/store double commits `Provisioning` then returns an error; no provider create
   occurs, and a fresh daemon reconciles the resource-absent record to `Failed`.
+- Evidence: the same Provisioning double-commit/restart path uses an actual on-disk
+  `FileSessionStore`; after reopening, reconciliation still produces `Failed` with zero provider
+  create calls.
 - Evidence: a separate daemon/store double commits `Booting` then returns an error; the daemon
   destroys its created provider resource and durably records `Destroyed`.
 - Evidence: a committed `Stopping` error leaves the resource intact for the failing caller, and a
   fresh daemon observes that durable cleanup intent plus provider presence, then destroys it.
 - Evidence: a committed `Destroyed` error occurs after provider deletion; a fresh daemon retains
   the terminal record and does not repeat cleanup.
-- Not covered: operating-system file/directory-sync fault injection, daemon non-memory crash
-  injection, multiple writers, relay restart reconciliation, or
+- Not covered: operating-system file/directory-sync fault injection, daemon non-memory
+  Booting/Stopping/Destroyed crash injection, multiple writers, relay restart reconciliation, or
   physical host crash evidence.

@@ -966,6 +966,81 @@ fn restart_reconciles_a_post_commit_provisioning_error_without_creating_a_provid
 }
 
 #[derive(Clone)]
+struct CommitThenFailProvisioningFileStore {
+    inner: Arc<FileSessionStore>,
+    fail_provisioning_once: Arc<AtomicBool>,
+}
+
+impl SessionStore for CommitThenFailProvisioningFileStore {
+    fn all(&self) -> Result<Vec<remuda_core::SessionRecord>, StoreError> {
+        self.inner.all()
+    }
+
+    fn insert(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.inner.insert(record)
+    }
+
+    fn save(&self, record: remuda_core::SessionRecord) -> Result<(), StoreError> {
+        self.inner.save(record.clone())?;
+        if record.phase == SessionPhase::Provisioning
+            && self.fail_provisioning_once.swap(false, Ordering::SeqCst)
+        {
+            return Err(StoreError(
+                "injected post-commit file-store failure while persisting Provisioning".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn reopen_reconciles_a_post_commit_file_provisioning_error_without_creating_a_provider_resource() {
+    let state_dir = env::temp_dir().join(format!(
+        "remuda-post-commit-file-provisioning-{}",
+        SessionId::new()
+    ));
+    let backing = Arc::new(FileSessionStore::open(&state_dir).expect("open file store"));
+    let store = CommitThenFailProvisioningFileStore {
+        inner: Arc::clone(&backing),
+        fail_provisioning_once: Arc::new(AtomicBool::new(true)),
+    };
+    let provider = MockProvider::default();
+    let first = Daemon::new(provider.clone(), store, 1);
+
+    let result = first.request(&spec(), "post-commit-file-provisioning");
+
+    assert_eq!(result.failure, Some(FailureClass::TransientInfrastructure));
+    assert_eq!(provider.create_calls(), 0);
+    drop(first);
+    drop(backing);
+
+    let reopened_store = FileSessionStore::open(&state_dir).expect("reopen committed file store");
+    let provisioned = reopened_store
+        .all()
+        .expect("read uncertain durable write")
+        .into_iter()
+        .next()
+        .expect("provisioning record was committed before error");
+    assert_eq!(provisioned.phase, SessionPhase::Provisioning);
+
+    let restarted = Daemon::new(provider.clone(), reopened_store, 1);
+    assert_eq!(
+        restarted.reconcile().expect("reconcile reopened record"),
+        vec![provisioned.id.clone()]
+    );
+    assert_eq!(provider.create_calls(), 0);
+    assert!(provider.list().expect("no provider resources").is_empty());
+    drop(restarted);
+    let reconciled_store =
+        FileSessionStore::open(&state_dir).expect("reopen reconciled file store");
+    assert_eq!(
+        reconciled_store.all().expect("read reconciled record")[0].phase,
+        SessionPhase::Failed
+    );
+    fs::remove_dir_all(state_dir).expect("remove temporary file-store state directory");
+}
+
+#[derive(Clone)]
 struct CommitThenFailBootingStore {
     inner: MemoryStore,
     fail_booting_once: Arc<AtomicBool>,

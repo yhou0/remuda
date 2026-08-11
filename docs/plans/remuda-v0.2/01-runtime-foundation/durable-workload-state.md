@@ -126,7 +126,7 @@ that phase. A provider or guest observation never overwrites immutable workload 
    and reconciles to `Failed` after restart; an equivalent `Booting` error compensates its created
    provider resource to `Destroyed`; a committed `Stopping` error resumes cleanup after restart.
    A committed `Destroyed` error stays terminal without repeated cleanup after restart. Pre-write
-   and non-memory crash matrices remain open.
+   coverage is present for Provisioning; other non-memory phase-crash matrices remain open.
 6. provider reconstruction from record, deleting `TartProvider.workloads` as authority.
    **Implemented at L1 for Tart attachment:** the daemon passes the durable launch to the provider,
    which validates the durable workspace before invoking Tart. Declared attach now uses only the
@@ -150,7 +150,7 @@ to `/bin/cat`.
   structured `declared_v1` launch facts and migrates without fingerprint argv parsing. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, stale-temporary removal on restart, and recovery from a simulated
   pre-write, pre-rename, or post-rename persistence failure.
-- L1: `cargo test --workspace` passes 192 tests across 21 suites after the store migration,
+- L1: `cargo test --workspace` passes 193 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
@@ -163,6 +163,9 @@ to `/bin/cat`.
   index is not claimed.
 - L1: a store that commits the `Provisioning` record but reports failure causes no provider create;
   after daemon restart, reconciliation marks the resource-absent record `Failed` and frees capacity.
+- L1: the same committed-then-error Provisioning path is exercised through an actual reopened
+  `FileSessionStore`, not only memory; it remains resource-absent and reconciles to `Failed` without
+  any provider create.
 - L1: a store that commits `Booting` then reports failure triggers normal compensation, leaving no
   provider resource and a durable `Destroyed` record.
 - L1: a store that commits `Stopping` then reports failure leaves the provider untouched for the
@@ -181,7 +184,8 @@ to `/bin/cat`.
 - L1/L2: restart retains a declared VM only after provider relay inspection proves exact
   session/attempt/relay-identity plus a `Ready`/`Attached` relay state. Exact inspection can promote
   durable `starting` to `ready`; missing or mismatched evidence triggers compensation, never launch.
-- Not yet claimed: a published external v6 fixture checksum, non-memory crash/compensation evidence,
+- Not yet claimed: a published external v6 fixture checksum, non-memory Booting/Stopping/Destroyed
+  crash/compensation evidence,
   physical relay inspection, full daemon restart reattachment, or relay-based single-workload
   attach/reconnect.
 
