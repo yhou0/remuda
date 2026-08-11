@@ -622,10 +622,8 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
     fn workspace_reader(&self, id: &SessionId) -> Result<WorkspaceReader, WorkspaceAccessError> {
         let record = self
             .store
-            .all()
+            .get(id)
             .map_err(|_| WorkspaceAccessError::StoreUnavailable)?
-            .into_iter()
-            .find(|record| &record.id == id)
             .ok_or(WorkspaceAccessError::SessionNotFound)?;
         let workspace_root = record
             .workspace_root

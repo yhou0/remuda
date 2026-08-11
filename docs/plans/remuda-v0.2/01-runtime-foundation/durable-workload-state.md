@@ -129,8 +129,9 @@ to `/bin/cat`.
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
   rewritten records.
 - L1: StartSession replay/conflict asks the store for the exact idempotency key before capacity
-  enumeration, and session operations ask it for the exact session ID. Compatibility test stores
-  retain correct default implementations; a durable idempotency/attempt index is not claimed.
+  enumeration; stop, attach, and workspace authority operations ask it for the exact session ID.
+  Compatibility test stores retain correct default implementations; a durable idempotency/attempt
+  index is not claimed.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
   workload fixture, injected file/directory sync failures, restart reconciliation, or provider
   reconstruction.
