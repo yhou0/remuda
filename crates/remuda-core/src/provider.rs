@@ -57,6 +57,23 @@ pub trait Provider: Send + Sync {
     fn capabilities(&self) -> CapabilitySet;
     /// Checks image, required tooling, and capacity evidence before a session is accepted.
     fn doctor(&self) -> Vec<DoctorCheck>;
+    /// Returns the immutable guest workspace that a declared v0.2 workload will receive.
+    ///
+    /// The daemon calls this before durable acceptance of a declared workload, so a restart never
+    /// needs to infer workspace authority from provider-local memory or a later command result.
+    /// Legacy requests without a declared workload do not call this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::Unsupported`] when the provider cannot make this immutable
+    /// workspace contract before resource creation, or another provider-specific validation
+    /// failure.
+    fn declared_guest_workspace(
+        &self,
+        _spec: &SessionSpec,
+    ) -> Result<AbsoluteGuestPath, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
     /// Creates one isolated resource for a record already persisted as `Provisioning`.
     ///
     /// # Errors

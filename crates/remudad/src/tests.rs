@@ -3,7 +3,7 @@ use remuda_core::{
     AbsoluteGuestPath, AttachToken, AttemptId, BootstrapDelivery, BootstrapDeliveryStatus,
     BootstrapMetadata, BootstrapSecret, CapabilitySet, CreatedSession, DoctorCheck, FailureClass,
     Provider, ProviderAttachment, ProviderError, ProviderEvent, ProviderSession, SessionId,
-    SessionPhase, SessionRecord, SessionSpec, WorkspaceRoot,
+    SessionPhase, SessionRecord, SessionSpec, WorkloadSpec, WorkspaceRoot,
 };
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +44,61 @@ fn bootstrap_spec() -> SessionSpec {
         .expect("valid bootstrap"),
     );
     requested
+}
+
+fn declared_workload_spec() -> SessionSpec {
+    let mut requested = spec();
+    requested.workload = Some(
+        WorkloadSpec::new(vec![
+            "/usr/local/bin/remuda-fixture".into(),
+            "--label=exact argument boundary".into(),
+        ])
+        .expect("valid declared workload"),
+    );
+    requested
+}
+
+#[test]
+fn declared_workload_is_persisted_before_provider_creation_with_exact_launch_facts() {
+    let provider = MockProvider::default();
+    let store = MemoryStore::default();
+    let daemon = Daemon::new(provider.clone(), store.clone(), 1);
+    let requested = declared_workload_spec();
+
+    let record = daemon
+        .request(&requested, "declared-workload-admission")
+        .value
+        .expect("accept declared workload");
+    let durable_launch = record
+        .durable_launch
+        .as_ref()
+        .expect("durable launch facts");
+
+    assert_eq!(
+        durable_launch.workload,
+        remuda_core::DurableWorkload::DeclaredV1(
+            requested.workload.clone().expect("declared workload")
+        )
+    );
+    assert_eq!(durable_launch.guest_workspace.as_str(), "/workspace");
+    assert_eq!(
+        durable_launch.status,
+        remuda_core::DurableLaunchStatus::NotStarted
+    );
+    assert_eq!(
+        durable_launch.descriptor_version,
+        remuda_core::LAUNCH_DESCRIPTOR_VERSION_V1
+    );
+    assert_eq!(
+        durable_launch.relay_protocol_version,
+        remuda_core::RELAY_PROTOCOL_VERSION_V1
+    );
+    assert_eq!(
+        durable_launch.relay_identity,
+        format!("relay-{}", record.id)
+    );
+    assert_eq!(provider.create_calls(), 1);
+    assert_eq!(store.all().expect("durable record"), vec![record]);
 }
 
 #[test]
@@ -618,6 +673,20 @@ fn provider_create_error_after_resource_creation_is_compensated() {
         store.all().expect("read durable compensation result")[0].phase,
         SessionPhase::Destroyed
     );
+}
+
+#[test]
+fn declared_workload_without_a_precreation_workspace_contract_creates_nothing() {
+    let mock = MockProvider::default();
+    let provider = CreateThenFailProvider {
+        inner: mock.clone(),
+    };
+    let daemon = Daemon::new(provider, MemoryStore::default(), 1);
+
+    let result = daemon.request(&declared_workload_spec(), "missing-workspace-contract");
+
+    assert_eq!(result.failure, Some(FailureClass::CapabilityUnsatisfiable));
+    assert_eq!(mock.create_calls(), 0);
 }
 
 #[derive(Clone)]

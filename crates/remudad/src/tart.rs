@@ -306,6 +306,17 @@ impl Provider for TartProvider {
             .collect()
     }
 
+    fn declared_guest_workspace(
+        &self,
+        _spec: &SessionSpec,
+    ) -> Result<remuda_core::AbsoluteGuestPath, ProviderError> {
+        remuda_core::AbsoluteGuestPath::parse(self.config.guest_cwd.clone()).map_err(|_| {
+            ProviderError::InvalidRequest(
+                "configured Tart guest workspace must be an absolute guest path".into(),
+            )
+        })
+    }
+
     fn create(&self, id: &SessionId, spec: &SessionSpec) -> Result<CreatedSession, ProviderError> {
         let name = Self::vm_name(id);
         self.execute(&["clone", &spec.image_digest, &name])?;

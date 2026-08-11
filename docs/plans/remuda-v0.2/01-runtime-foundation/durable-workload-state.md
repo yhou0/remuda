@@ -1,7 +1,7 @@
 # Durable workload state plan
 
-Status: active — DS-01/DS-02 v6 encoding and v1-v5 compatibility migration have L1 fixture
-evidence; admission, restart reconciliation, and provider reconstruction remain open
+Status: active — DS-01/DS-02 have L1 v6 encoding, compatibility migration, and declared-admission
+evidence; relay/restart reconciliation and provider reconstruction remain open
 
 ## User guarantee
 
@@ -50,7 +50,10 @@ transitional record shape and frozen fixture before it can accept such a source 
 
 ## Write ordering
 
-1. Persist Accepted with immutable workload and descriptor/relay versions.
+1. Persist Accepted with immutable workload and descriptor/relay versions. **Implemented for a
+   declared v0.2 workload:** the provider must first declare its immutable guest workspace, then
+   the daemon persists exact argv, versions, relay identity, workspace, and `not_started` before
+   `create` can run.
 2. Persist Provisioning before provider side effects.
 3. Persist provider resource identity immediately after create evidence.
 4. Persist relay `starting` before bootstrap transport.
@@ -91,8 +94,9 @@ that phase. A provider or guest observation never overwrites immutable workload 
    fingerprint. Frozen v1-v5 source fixtures have SHA-256 assertions; a published external v6
    fixture checksum remains open.
 2. structured immutable launch fields in `SessionRecord`. **Implemented at L1:** current records
-   round-trip the optional durable launch; every legacy decoder sets `durable_launch: None`, which
-   means legacy semantics and never an implicit declared workload.
+   round-trip the optional durable launch; declared workloads persist their exact argv and
+   pre-creation workspace contract at Accepted. Every legacy decoder sets `durable_launch: None`,
+   which means legacy semantics and never an implicit declared workload.
 3. v1-v5 migration and explicit transitional fixture. **Partially implemented at L1:** released
    v1-v5 shapes without a declared workload migrate directly to v6 without inventing workload
    facts. A v5 fingerprint that declares a workload now fails closed; a distinct versioned
@@ -123,8 +127,8 @@ to `/bin/cat`.
   `durable_launch: None` and its attach verifier. A v5 fingerprint that declares a workload is
   rejected without parsing its argv. It also covers interrupted pre-rename migration recovery and
   prefers a committed v6 target over a stale v5 source.
-- L1: `cargo test --workspace` passes 165 tests across 21 suites after the store migration and
-  fixture freeze.
+- L1: `cargo test --workspace` passes 168 tests across 21 suites after the store migration,
+  fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
   rewritten records.
@@ -132,9 +136,12 @@ to `/bin/cat`.
   enumeration; stop, attach, and workspace authority operations ask it for the exact session ID.
   Compatibility test stores retain correct default implementations; a durable idempotency/attempt
   index is not claimed.
+- L1: a declared workload is accepted only after its provider supplies an immutable guest
+  workspace contract. Exact argv, descriptor/relay versions, relay identity, and `not_started`
+  state are durable before `Provider::create`; an unsupported provider creates nothing.
 - Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
-  workload fixture, injected file/directory sync failures, restart reconciliation, or provider
-  reconstruction.
+  workload fixture, injected file/directory sync failures, relay-ready persistence, restart
+  reconciliation, or provider reconstruction.
 
 ## Acceptance gate
 

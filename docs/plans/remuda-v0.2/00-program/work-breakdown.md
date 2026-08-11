@@ -18,7 +18,7 @@ Status: active backlog — current increment R2; DS-01/DS-02 have L1 implementat
 | GR-03 | implemented (L2 fixture) | Exact sequential attach/detach/reconnect and binary echo reuse one child PID; provider/Tart composition remains GR-04/LD-05 work. |
 | GR-05 | implemented (normal L2) | Idempotent fixture stop removes child, socket, and private directory after absence evidence; injected failure/retry remains open. |
 | DS-01 | implemented (L1 slice) | `sessions.v6` canonically hex-encodes exact declared argv and durable relay facts; v1-v5 fixture checksums are frozen while a published v6 fixture remains open. |
-| DS-02 | implemented (L1 slice) | `SessionRecord` durable launch fields round-trip in v6; v1-v5 sources preserve legacy (`None`) semantics. Admission and restart reconstruction remain DS-04..05/GR-04 work. |
+| DS-02 | implemented (L1 slice) | Declared workload admission persists exact argv, workspace, versions, relay identity, and `not_started` before provider create; v1-v5 sources preserve legacy (`None`) semantics. Relay-ready and restart reconstruction remain GR-04/DS-05 work. |
 | DS-03 | in progress (L1 slice) | v1-v5 decoders migrate to v6 without deriving argv from fingerprints; a declared v5 workload fingerprint fails closed. Pre-rename temp recovery and committed-v6 precedence pass; versioned transitional and injected sync-failure fixtures remain open. |
 | DS-04 | in progress (L1 slice) | File and memory stores reject duplicate session/attempt/idempotency identities and immutable-field rewrites; daemon routes session/idempotency lookup through the store boundary. Durable attempt/idempotency index and public bounded lookup remain open. |
 

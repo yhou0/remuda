@@ -4,8 +4,9 @@ use crate::{
 };
 use remuda_core::{
     AbsoluteGuestPath, AttachToken, AttemptId, BootstrapDeliveryStatus, BootstrapSecret,
-    CreatedSession, FailureClass, OperationResult, Provider, ProviderAttachment, ProviderError,
-    SessionId, SessionPhase, SessionRecord, SessionSpec, WorkspacePath,
+    CreatedSession, DurableLaunch, DurableLaunchStatus, DurableWorkload, FailureClass,
+    LAUNCH_DESCRIPTOR_VERSION_V1, OperationResult, Provider, ProviderAttachment, ProviderError,
+    RELAY_PROTOCOL_VERSION_V1, SessionId, SessionPhase, SessionRecord, SessionSpec, WorkspacePath,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixStream;
@@ -172,6 +173,33 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
         fingerprint: String,
         causation_id: String,
     ) -> OperationResult<SessionRecord> {
+        let session_id = SessionId::new();
+        let durable_launch = match spec.workload.as_ref() {
+            Some(workload) => {
+                let guest_workspace = match self.provider.declared_guest_workspace(spec) {
+                    Ok(workspace) => workspace,
+                    Err(error) => return provider_failure(causation_id, error),
+                };
+                match DurableLaunch::new(
+                    DurableWorkload::DeclaredV1(workload.clone()),
+                    LAUNCH_DESCRIPTOR_VERSION_V1,
+                    RELAY_PROTOCOL_VERSION_V1,
+                    format!("relay-{}", session_id.as_str()),
+                    guest_workspace,
+                    DurableLaunchStatus::NotStarted,
+                ) {
+                    Ok(launch) => Some(launch),
+                    Err(_) => {
+                        return OperationResult::failure(
+                            FailureClass::AuthorActionable,
+                            causation_id,
+                            "declared workload launch facts are invalid",
+                        );
+                    }
+                }
+            }
+            None => None,
+        };
         let attach_token = match generate_attach_token() {
             Ok(token) => token,
             Err(error) => {
@@ -183,7 +211,7 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             }
         };
         let mut record = SessionRecord {
-            id: SessionId::new(),
+            id: session_id,
             attempt_id: spec.attempt_id.clone(),
             idempotency_key: spec.idempotency_key.clone(),
             request_fingerprint: fingerprint,
@@ -193,7 +221,7 @@ impl<P: Provider, S: SessionStore> Daemon<P, S> {
             workspace_root: spec.workspace_root.clone(),
             attach_token_hash: attach_token.verifier(),
             bootstrap: spec.bootstrap.as_ref().map(BootstrapSecret::metadata),
-            durable_launch: None,
+            durable_launch,
             causation_id: causation_id.clone(),
         };
         if let Err(error) = self.store.insert(record.clone()) {
