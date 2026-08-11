@@ -10,10 +10,12 @@
   - `cargo test -p remudad relay_inspection --no-fail-fast` passed (2 focused Tart/parser tests).
   - `cargo test -p remudad restart_promotes_a_matching_declared_relay --no-fail-fast` passed.
   - `cargo test -p remudad restart_compensates_a_declared_workload --no-fail-fast` passed.
+  - `cargo test -p remudad local_relay --no-fail-fast` passed (6 focused fixture tests).
   - `cargo clippy --workspace --all-targets -- -D warnings` passed.
   - `cargo test --workspace --no-fail-fast` passed (188 tests across 21 suites) in the controlled
     environment because the sandbox blocks Unix-socket binding.
-- Evidence: fake-Tart executes only `/usr/local/libexec/remuda-relay inspect`; the parser rejects
+- Evidence: the local fixture returns exact, descriptor-derived inspection evidence without a
+  second child. Fake-Tart executes only `/usr/local/libexec/remuda-relay inspect`; the parser rejects
   malformed or unknown phases. Daemon tests prove exact inspection promotion without a second create
   and cleanup when the reported attempt conflicts. The closed private launch descriptor now delivers
   its immutable relay identity to the guest, allowing a real relay to echo the fact being compared.

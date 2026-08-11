@@ -5,7 +5,9 @@
 
 #![allow(dead_code)] // GR-02 fixture is composed by Tart only after GR-03/GR-04 are ready.
 
-use remuda_core::{AttachToken, AttemptId, GuestRelayPhase, LaunchDescriptor, SessionId};
+use remuda_core::{
+    AttachToken, AttemptId, GuestRelayPhase, LaunchDescriptor, RelayInspection, SessionId,
+};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -186,14 +188,33 @@ impl LocalRelayFixture {
     /// Returns state without creating a child, socket, or other side effect.
     #[must_use]
     pub(crate) fn inspect(&mut self, session_id: &SessionId) -> Option<GuestRelayPhase> {
-        let entry = self.entries.get_mut(session_id)?;
+        self.inspect_evidence(session_id)
+            .ok()
+            .map(|evidence| evidence.phase)
+    }
+
+    /// Returns exact non-secret relay inspection evidence without starting another child.
+    pub(crate) fn inspect_evidence(
+        &mut self,
+        session_id: &SessionId,
+    ) -> Result<RelayInspection, LocalRelayError> {
+        let entry = self
+            .entries
+            .get_mut(session_id)
+            .ok_or(LocalRelayError::NotFound)?;
         match entry.child.try_wait() {
             Ok(Some(_)) => {
                 entry.phase = GuestRelayPhase::Failed;
-                Some(GuestRelayPhase::Failed)
             }
-            Ok(None) | Err(_) => Some(entry.phase),
+            Ok(None) => {}
+            Err(_) => return Err(LocalRelayError::Infrastructure),
         }
+        Ok(RelayInspection {
+            session_id: entry.descriptor.session_id().clone(),
+            attempt_id: entry.descriptor.attempt_id().clone(),
+            relay_identity: entry.descriptor.relay_identity().to_owned(),
+            phase: entry.phase,
+        })
     }
 
     /// Begins the fixture's one sequential attachment without creating another workload child.
@@ -436,6 +457,17 @@ mod tests {
         assert_eq!(
             fixture.inspect(descriptor.session_id()),
             Some(GuestRelayPhase::Ready)
+        );
+        assert_eq!(
+            fixture
+                .inspect_evidence(descriptor.session_id())
+                .expect("exact relay inspection"),
+            RelayInspection {
+                session_id: descriptor.session_id().clone(),
+                attempt_id: descriptor.attempt_id().clone(),
+                relay_identity: descriptor.relay_identity().to_owned(),
+                phase: GuestRelayPhase::Ready,
+            }
         );
         assert_eq!(
             fixture.bootstrap(descriptor).expect("identical bootstrap"),

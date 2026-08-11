@@ -125,7 +125,9 @@ After daemon restart:
    `GuestRelayPhase` define every allowed transition and reject every undeclared edge.
 2. local Unix-socket relay fixture with deterministic child. **Implemented at L2:** one
    owner-private root/socket and one directly spawned declared argv are retained per session;
-   identical bootstrap returns the original PID and conflicting identity is rejected.
+   identical bootstrap returns the original PID and conflicting identity is rejected. Its
+   no-side-effect inspection now returns the exact session, attempt, relay identity, and phase
+   derived from that accepted descriptor.
 3. provider fake-executable composition. **Implemented at host/fake-Tart L2 for attach admission:**
    declared attachment executes only the fixed relay `attach` entrypoint, sends the bounded private
    proof, requires its exact acknowledgement before exposing a byte bridge, and never re-executes
@@ -167,8 +169,9 @@ permissions, symlinks, and secret scans.
 - L2 host/fake-Tart: `cargo test -p remudad relay_attach` and `tart::tests` cover canonical bounded
   private proof delivery, exact acknowledgement gating, identity mismatch refusal, byte bridging,
   and fixed-entrypoint argv; see the [private attach receipt](../../../evaluation-receipts/2026-08-11-gr03-private-relay-attach-l2.md).
-- L1/L2 relay inspection: matching declared relay evidence promotes a durable `starting` launch
-  without another create, while a mismatched attempt is compensated. Tart uses only fixed
+- L1/L2 relay inspection: the local fixture returns exact descriptor-derived inspection evidence
+  without starting another child; matching declared provider evidence promotes a durable `starting`
+  launch without another create, while a mismatched attempt is compensated. Tart uses only fixed
   `remuda-relay inspect` argv and rejects malformed/unknown-phase responses; see the
   [inspection receipt](../../../evaluation-receipts/2026-08-11-gr04-relay-inspection-l2.md).
 - L2: normal and repeated `stop` remove the child/socket/private directory; failure-injection and
