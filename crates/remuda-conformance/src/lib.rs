@@ -1571,6 +1571,18 @@ mod tests {
     }
 
     #[test]
+    fn process_scenario_socket_path_fits_macos_unix_socket_limit() {
+        let directory = create_process_directory().expect("create process scenario directory");
+        let socket = directory.join("remudad.sock");
+        assert!(
+            socket.as_os_str().len() < 104,
+            "Darwin sockaddr_un requires a short UDS path: {}",
+            socket.display()
+        );
+        fs::remove_dir_all(directory).expect("remove owned process scenario directory");
+    }
+
+    #[test]
     fn mock_daemon_capacity_scenario_keeps_one_provider_resource() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
