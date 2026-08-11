@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Dependency-free, atomically rewritten durable store for a single daemon process.
 pub struct FileSessionStore {
     path: PathBuf,
+    v5_transitional_path: PathBuf,
     v5_path: PathBuf,
     v4_path: PathBuf,
     v3_path: PathBuf,
@@ -47,6 +48,7 @@ impl FileSessionStore {
             .map_err(|error| io_error(&error))?;
         let store = Self {
             path: state_dir.as_ref().join("sessions.v6"),
+            v5_transitional_path: state_dir.as_ref().join("sessions.v5t"),
             v5_path: state_dir.as_ref().join("sessions.v5"),
             v4_path: state_dir.as_ref().join("sessions.v4"),
             v3_path: state_dir.as_ref().join("sessions.v3"),
@@ -63,6 +65,7 @@ impl FileSessionStore {
         store.migrate_legacy()?;
         store.remove_stale_temporary()?;
         Self::restrict_existing_file(&store.path)?;
+        Self::restrict_existing_file(&store.v5_transitional_path)?;
         Self::restrict_existing_file(&store.v5_path)?;
         Self::restrict_existing_file(&store.v4_path)?;
         Self::restrict_existing_file(&store.v3_path)?;
@@ -83,39 +86,47 @@ impl FileSessionStore {
         if self.path.exists() {
             return Ok(());
         }
-        let Some((source, decode, preserves_attach_verifier)) = (if self.v5_path.exists() {
-            Some((
-                &self.v5_path,
-                decode_v5_record as fn(&str) -> Result<SessionRecord, StoreError>,
-                true,
-            ))
-        } else if self.v4_path.exists() {
-            Some((
-                &self.v4_path,
-                decode_v4_record as fn(&str) -> Result<SessionRecord, StoreError>,
-                true,
-            ))
-        } else if self.v3_path.exists() {
-            Some((
-                &self.v3_path,
-                decode_v3_record as fn(&str) -> Result<SessionRecord, StoreError>,
-                false,
-            ))
-        } else if self.v2_path.exists() {
-            Some((
-                &self.v2_path,
-                decode_v2_record as fn(&str) -> Result<SessionRecord, StoreError>,
-                false,
-            ))
-        } else if self.legacy_path.exists() {
-            Some((
-                &self.legacy_path,
-                decode_legacy_record as fn(&str) -> Result<SessionRecord, StoreError>,
-                false,
-            ))
-        } else {
-            None
-        }) else {
+        let Some((source, decode, preserves_attach_verifier)) =
+            (if self.v5_transitional_path.exists() {
+                Some((
+                    &self.v5_transitional_path,
+                    decode_v5_transitional_record as fn(&str) -> Result<SessionRecord, StoreError>,
+                    true,
+                ))
+            } else if self.v5_path.exists() {
+                Some((
+                    &self.v5_path,
+                    decode_v5_record as fn(&str) -> Result<SessionRecord, StoreError>,
+                    true,
+                ))
+            } else if self.v4_path.exists() {
+                Some((
+                    &self.v4_path,
+                    decode_v4_record as fn(&str) -> Result<SessionRecord, StoreError>,
+                    true,
+                ))
+            } else if self.v3_path.exists() {
+                Some((
+                    &self.v3_path,
+                    decode_v3_record as fn(&str) -> Result<SessionRecord, StoreError>,
+                    false,
+                ))
+            } else if self.v2_path.exists() {
+                Some((
+                    &self.v2_path,
+                    decode_v2_record as fn(&str) -> Result<SessionRecord, StoreError>,
+                    false,
+                ))
+            } else if self.legacy_path.exists() {
+                Some((
+                    &self.legacy_path,
+                    decode_legacy_record as fn(&str) -> Result<SessionRecord, StoreError>,
+                    false,
+                ))
+            } else {
+                None
+            })
+        else {
             return Ok(());
         };
         let contents = fs::read_to_string(source).map_err(|error| io_error(&error))?;
@@ -386,6 +397,29 @@ fn decode_v5_record(line: &str) -> Result<SessionRecord, StoreError> {
         durable_launch: None,
         causation_id: hex_decode(causation)?,
     })
+}
+
+/// Decodes the one-off, explicitly marked v5 transitional shape. Unlike released v5, it carries
+/// closed v6-style launch fields and therefore never derives argv from a request fingerprint.
+fn decode_v5_transitional_record(line: &str) -> Result<SessionRecord, StoreError> {
+    let record = decode_v6_record(line)?;
+    if !v5_fingerprint_declares_workload(&record.request_fingerprint) {
+        return Err(StoreError(
+            "v5 transitional record must declare a workload fingerprint".into(),
+        ));
+    }
+    if !matches!(
+        record
+            .durable_launch
+            .as_ref()
+            .map(|launch| &launch.workload),
+        Some(DurableWorkload::DeclaredV1(_))
+    ) {
+        return Err(StoreError(
+            "v5 transitional record must include declared durable launch facts".into(),
+        ));
+    }
+    Ok(record)
 }
 
 fn decode_v4_record(line: &str) -> Result<SessionRecord, StoreError> {
@@ -898,6 +932,84 @@ mod tests {
 
             fs::remove_dir_all(state_dir).expect("remove temporary state directory");
         }
+    }
+
+    #[test]
+    fn frozen_v5t_fixture_migrates_declared_facts_without_fingerprint_argv_parsing() {
+        let contents = include_str!("../../tests/fixtures/store/sessions.v5t");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(contents)),
+            "126a866d5930f9476da366598dec4bcf771a5710c252674622f7879c887e0ae3"
+        );
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("remudad crate lives below the workspace root");
+        let state_dir = workspace_root
+            .join("target")
+            .join(format!("frozen-sessions-v5t-{}", SessionId::new()));
+        fs::create_dir(&state_dir).expect("create temporary state directory");
+        fs::write(state_dir.join("sessions.v5t"), contents)
+            .expect("write frozen transitional source fixture");
+
+        let store =
+            FileSessionStore::open(&state_dir).expect("migrate frozen transitional fixture");
+        let records = store.all().expect("read migrated transitional fixture");
+
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id.as_str(), "ses_fixture_v5t_0001");
+        assert!(matches!(
+            records[0].durable_launch.as_ref().map(|launch| &launch.workload),
+            Some(DurableWorkload::DeclaredV1(workload))
+                if workload.argv() == ["/usr/bin/fixture", "--v5t"]
+        ));
+        assert!(state_dir.join("sessions.v6").exists());
+        fs::remove_dir_all(state_dir).expect("remove temporary state directory");
+    }
+
+    #[test]
+    fn v5t_rejects_missing_structured_launch_facts_or_workload_fingerprint() {
+        let mut record = SessionRecord {
+            id: SessionId::new(),
+            attempt_id: AttemptId::new(),
+            idempotency_key: "idem-v5t-negative".into(),
+            request_fingerprint: "attempt=att-v5t-negative\nworkload=/usr/bin/fixture".into(),
+            phase: SessionPhase::Running,
+            provider_resource_id: None,
+            guest_cwd: None,
+            workspace_root: None,
+            attach_token_hash: remuda_core::AttachToken::from_random_bytes([30; 32]).verifier(),
+            bootstrap: None,
+            durable_launch: None,
+            causation_id: "v5t-negative".into(),
+        };
+        assert_eq!(
+            decode_v5_transitional_record(&encode_v6_record(&record)),
+            Err(StoreError(
+                "v5 transitional record must include declared durable launch facts".into()
+            ))
+        );
+
+        record.durable_launch = Some(
+            DurableLaunch::new(
+                DurableWorkload::DeclaredV1(
+                    WorkloadSpec::new(vec!["/usr/bin/fixture".into()]).expect("valid workload"),
+                ),
+                1,
+                1,
+                "relay-v5t-negative".into(),
+                AbsoluteGuestPath::parse("/Users/admin/remuda").expect("workspace"),
+                DurableLaunchStatus::Ready,
+            )
+            .expect("durable launch"),
+        );
+        record.request_fingerprint = "attempt=att-v5t-negative".into();
+        assert_eq!(
+            decode_v5_transitional_record(&encode_v6_record(&record)),
+            Err(StoreError(
+                "v5 transitional record must declare a workload fingerprint".into()
+            ))
+        );
     }
 
     #[test]

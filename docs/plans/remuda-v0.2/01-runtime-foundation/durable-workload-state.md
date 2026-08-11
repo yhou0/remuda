@@ -43,13 +43,15 @@ stdio, or guest private file contents.
 |---|---|
 | v1-v4 | existing record semantics preserved; durable launch remains absent (`None`, meaning legacy); no relay claimed |
 | v5 record created without workload field | durable launch remains absent (`None`, meaning legacy); fingerprint preserved by version-aware comparison |
-| v5 record whose fingerprint declares a workload | fail closed until an explicit transitional record/version marker can supply durable facts; never parse argv from fingerprint text |
+| released v5 record whose fingerprint declares a workload | fail closed; never parse argv from fingerprint text |
+| explicitly marked `sessions.v5t` transitional record | migrate only when its v6-shaped structured durable launch is `declared_v1` and its fingerprint declares a workload; never reconstruct argv from the fingerprint |
 | malformed/oversized v6 workload | startup fails closed before provider reconciliation/admission |
 
-Because an older v5 record may contain a request fingerprint with a workload line but lacks durable
-argv/relay facts, the decoder detects that declared-workload condition only to reject migration. It
-does not split or reconstruct argv. A future compatibility path requires an explicit versioned
-transitional record shape and frozen fixture before it can accept such a source record.
+Because a released v5 record may contain a request fingerprint with a workload line but lacks
+durable argv/relay facts, its decoder detects that declared-workload condition only to reject
+migration. It does not split or reconstruct argv. The one supported compatibility source is the
+distinct `sessions.v5t` marker: it must already contain closed structured durable-launch facts and
+is covered by a frozen fixture checksum.
 
 ## Write ordering
 
@@ -102,11 +104,12 @@ that phase. A provider or guest observation never overwrites immutable workload 
    round-trip the optional durable launch; declared workloads persist their exact argv and
    pre-creation workspace contract at Accepted. Every legacy decoder sets `durable_launch: None`,
    which means legacy semantics and never an implicit declared workload.
-3. v1-v5 migration and explicit transitional fixture. **Partially implemented at L1:** released
-   v1-v5 shapes without a declared workload migrate directly to v6 without inventing workload
-   facts. A v5 fingerprint that declares a workload now fails closed; a distinct versioned
-   transitional record fixture is still required before it can be migrated. The file store fsyncs
-   its temporary file and parent directory after rename; a leftover v6 temporary file recovers
+3. v1-v5 migration and explicit transitional fixture. **Implemented at L1:** released v1-v5
+   shapes without a declared workload migrate directly to v6 without inventing workload facts. A
+   released v5 fingerprint that declares a workload fails closed, while the distinct `sessions.v5t`
+   marker accepts only a frozen, v6-shaped `declared_v1` launch record and never parses argv from
+   that fingerprint. The file store fsyncs its temporary file and parent directory after rename; a
+   leftover v6 temporary file recovers
    from the v5 source, while a committed v6 target wins over old sources and removes an uncommitted
    stale temporary on open.
 4. exact lookup indexes/API. **In progress at L1:** file decode rejects duplicate session,
@@ -143,10 +146,11 @@ to `/bin/cat`.
 - L1: `cargo test -p remudad store::file` covers v6 round-trips for non-ASCII metadata and exact
   declared argv, plus v1-v5 source migrations into owner-only `sessions.v6`; a v5 record retains
   `durable_launch: None` and its attach verifier. A v5 fingerprint that declares a workload is
-  rejected without parsing its argv. It also covers interrupted pre-rename migration recovery,
+  rejected without parsing its argv. The frozen, explicit `sessions.v5t` fixture alone carries
+  structured `declared_v1` launch facts and migrates without fingerprint argv parsing. It also covers interrupted pre-rename migration recovery,
   committed-v6 precedence, stale-temporary removal on restart, and recovery from a simulated
   pre-write, pre-rename, or post-rename persistence failure.
-- L1: `cargo test --workspace` passes 190 tests across 21 suites after the store migration,
+- L1: `cargo test --workspace` passes 192 tests across 21 suites after the store migration,
   fixture freeze, exact-query boundary, and declared-admission work.
 - L1: file and memory stores reject corrupt/duplicate immutable identities and refuse
   immutable-field changes through `save`, so later exact lookup cannot inherit ambiguous or
@@ -177,8 +181,7 @@ to `/bin/cat`.
 - L1/L2: restart retains a declared VM only after provider relay inspection proves exact
   session/attempt/relay-identity plus a `Ready`/`Attached` relay state. Exact inspection can promote
   durable `starting` to `ready`; missing or mismatched evidence triggers compensation, never launch.
-- Not yet claimed: a published external v6 fixture checksum, the versioned transitional v5
-  workload fixture, non-memory crash/compensation evidence,
+- Not yet claimed: a published external v6 fixture checksum, non-memory crash/compensation evidence,
   physical relay inspection, full daemon restart reattachment, or relay-based single-workload
   attach/reconnect.
 
