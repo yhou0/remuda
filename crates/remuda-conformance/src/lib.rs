@@ -274,6 +274,51 @@ pub fn mock_daemon_process_author_actionable_scenario(
     daemon.assert_running()
 }
 
+/// Executes the pinned `StartSession` response-loss replay against a daemon process.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when the daemon does not retain and replay the one immutable
+/// session after the caller deliberately abandons the first response.
+pub fn mock_daemon_process_response_loss_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/start-response-loss.json"))
+        .map_err(|error| format!("read response-loss scenario: {error}"))?;
+    validate_response_loss_scenario(&bytes)
+        .map_err(|error| format!("response-loss scenario: {error}"))?;
+    let scenario: ResponseLossScenario = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("decode response-loss scenario: {error}"))?;
+    let mut daemon = ProcessDaemon::start(daemon_binary.as_ref(), 2)?;
+    send_process_daemon_start_without_response(
+        daemon.socket_path(),
+        "cf-process-loss-first",
+        &scenario.request.attempt_id,
+        &scenario.request.idempotency_key,
+    )?;
+    let replay = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-loss-replay",
+        &scenario.request.attempt_id,
+        &scenario.request.idempotency_key,
+    )?;
+    let session_id = replay
+        .body
+        .as_ref()
+        .filter(|_| replay.ok && replay.error.is_none())
+        .and_then(|body| body.get("session_id"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or("response-loss replay did not return a session ID")?;
+    let sessions = read_process_daemon_sessions(daemon.socket_path())?;
+    if sessions.matches("OK\tSESSION").count() != 1 || !sessions.contains(session_id) {
+        return Err("response-loss replay did not retain the one returned session".into());
+    }
+    daemon.assert_running()
+}
+
 /// Executes every currently daemon-process-backed public mock scenario.
 ///
 /// # Errors
@@ -286,7 +331,8 @@ pub fn mock_daemon_process_scenarios(
     let root = root.as_ref();
     let daemon_binary = daemon_binary.as_ref();
     mock_daemon_process_capacity_scenario(root, daemon_binary)?;
-    mock_daemon_process_author_actionable_scenario(root, daemon_binary)
+    mock_daemon_process_author_actionable_scenario(root, daemon_binary)?;
+    mock_daemon_process_response_loss_scenario(root, daemon_binary)
 }
 
 struct ProcessDaemon {
@@ -408,6 +454,35 @@ fn call_process_daemon_start(
         .map_err(|error| format!("finish process daemon request: {error}"))?;
     let response = read_control_frame(&mut client)?;
     parse_v2_response(&response).map_err(|_| "mock daemon process response was invalid".into())
+}
+
+fn send_process_daemon_start_without_response(
+    socket: &Path,
+    request_id: &str,
+    attempt_id: &str,
+    idempotency_key: &str,
+) -> Result<(), String> {
+    let mut client = UnixStream::connect(socket)
+        .map_err(|error| format!("connect process daemon response-loss request: {error}"))?;
+    write_control_frame(
+        &mut client,
+        r#"{"protocol":{"major":2,"minor":0},"request_id":"cf-process-loss-hello","operation":"Hello","body":{"client_name":"remuda-conformance","supported_versions":[{"major":2,"minor":0}]}}"#,
+    )?;
+    let hello = read_control_frame(&mut client)?;
+    if !parse_v2_response(&hello)
+        .map_err(|_| "response-loss Hello response was invalid")?
+        .ok
+    {
+        return Err("response-loss Hello negotiation failed".into());
+    }
+    let request = format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"{request_id}","operation":"StartSession","body":{{"attempt_id":"{attempt_id}","idempotency_key":"{idempotency_key}","image":{{"reference":"ghcr.io/example/macos","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required_capabilities":{{"os":"darwin","xcode":"16.4","simulator":"ios-18"}}}}}}"#
+    );
+    write_control_frame(&mut client, &request)?;
+    client
+        .shutdown(Shutdown::Write)
+        .map_err(|error| format!("finish response-loss request: {error}"))?;
+    Ok(())
 }
 
 fn read_process_daemon_sessions(socket: &Path) -> Result<String, String> {
@@ -584,6 +659,8 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
             .map_err(|error| format!("fixture {} decision mapping: {error}", fixture.id))?,
         "l0_decision_scenario" => validate_decision_scenario(&bytes)
             .map_err(|error| format!("fixture {} decision scenario: {error}", fixture.id))?,
+        "l1_response_loss_scenario" => validate_response_loss_scenario(&bytes)
+            .map_err(|error| format!("fixture {} response-loss scenario: {error}", fixture.id))?,
         _ => return Err(format!("fixture {} has unsupported kind", fixture.id)),
     }
     Ok(())
@@ -720,6 +797,21 @@ fn validate_decision_scenario(bytes: &[u8]) -> Result<(), &'static str> {
         .ok_or("unexpected decision scenario")
 }
 
+fn validate_response_loss_scenario(bytes: &[u8]) -> Result<(), &'static str> {
+    let scenario: ResponseLossScenario =
+        serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    (scenario.schema_version == 1
+        && scenario.scenario == "start_response_loss"
+        && scenario.request.operation == "StartSession"
+        && scenario.request.attempt_id == "att-cf-response-loss"
+        && scenario.request.idempotency_key == "cf-response-loss-001"
+        && scenario.outcome.replay == "same_session"
+        && scenario.outcome.new_attempt_forbidden
+        && scenario.outcome.provider_creates == 1)
+        .then_some(())
+        .ok_or("unexpected response-loss scenario")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -800,6 +892,31 @@ struct ScenarioOutcome {
     provider_creates: u8,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponseLossScenario {
+    schema_version: u16,
+    scenario: String,
+    request: ResponseLossRequest,
+    outcome: ResponseLossOutcome,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponseLossRequest {
+    operation: String,
+    attempt_id: String,
+    idempotency_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponseLossOutcome {
+    replay: String,
+    new_attempt_forbidden: bool,
+    provider_creates: u8,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,7 +930,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 16 })
+            Ok(DecodeOnlyReport { fixture_count: 17 })
         );
     }
 
@@ -841,6 +958,16 @@ mod tests {
                 br#"{"schema_version":1,"scenario":"capacity_busy","request":{"operation":"StartSession","idempotency_key":"cf-capacity-busy-001"},"outcome":{"class":"capacity_busy","required_action":"wait_or_requeue","forbidden_action":"fallback_provider","provider_creates":1}}"#,
             ),
             Err("unexpected decision scenario")
+        );
+    }
+
+    #[test]
+    fn response_loss_scenario_rejects_a_new_attempt_decision() {
+        assert_eq!(
+            validate_response_loss_scenario(
+                br#"{"schema_version":1,"scenario":"start_response_loss","request":{"operation":"StartSession","attempt_id":"att-cf-response-loss","idempotency_key":"cf-response-loss-001"},"outcome":{"replay":"same_session","new_attempt_forbidden":false,"provider_creates":1}}"#,
+            ),
+            Err("unexpected response-loss scenario")
         );
     }
 

@@ -109,6 +109,12 @@
       "kind": "l0_decision_scenario",
       "path": "scenarios/provider-loss.json",
       "sha256": "1fe265af112c23fc8ab8ea0ab66d2547e5e5d9b1af4839dfa260da43e2252023"
+    },
+    {
+      "id": "CF-008-start-response-loss",
+      "kind": "l1_response_loss_scenario",
+      "path": "scenarios/start-response-loss.json",
+      "sha256": "973c7123f0cfbc3211f100b1d09d775d1bc706e8f2b3b30a7ab8f5b175a4b0d6"
     }
   ]
 }

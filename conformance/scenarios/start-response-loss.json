@@ -1,0 +1,1 @@
+{"schema_version":1,"scenario":"start_response_loss","request":{"operation":"StartSession","attempt_id":"att-cf-response-loss","idempotency_key":"cf-response-loss-001"},"outcome":{"replay":"same_session","new_attempt_forbidden":true,"provider_creates":1}}

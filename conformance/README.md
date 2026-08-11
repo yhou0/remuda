@@ -39,7 +39,8 @@ cargo build -p remudad
 cargo run -p remuda-conformance -- mock-daemon-process target/debug/remudad
 ```
 
-This mode starts `remudad serve --provider mock` for the capacity and immutable-replay scenarios,
-then reads public `PS` output to confirm exactly one durable session is retained in each. It uses a
+This mode starts `remudad serve --provider mock` for capacity, immutable replay, and StartSession
+response-loss replay. It reads public `PS` output to confirm exactly one durable session is retained
+in each; response loss deliberately abandons the first response before the identical replay. It uses a
 short, process-owned `/tmp/rcp-*` directory because macOS UDS paths are length-bounded, and removes
 only that directory when the child is reaped.
