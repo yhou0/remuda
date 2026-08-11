@@ -37,7 +37,7 @@ fixtures without a daemon; its mock-daemon/process scenario mode remains the nex
 ## Current L0 evidence (2026-08-11)
 
 `conformance/manifest.json` pins canonical v2 Hello and declared-workload StartSession requests,
-the exact four-byte length-prefixed Hello frame, successful Hello and typed Doctor capacity-busy
+the exact four-byte length-prefixed Hello request and successful Hello response frames, typed Doctor capacity-busy
 responses, and closed-schema/correlation negatives. The Rust artifact test checks manifest references, SHA-256
 fixture hashes, frame/payload equality, typed request parsing, exact declared argv boundaries,
 typed malformed-request rejection, structural response request-ID mismatch, and typed operation

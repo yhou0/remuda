@@ -20,6 +20,7 @@
       "id": "CF-001-response",
       "kind": "v2_control_response",
       "path": "wire/responses/hello-ok-v2.json",
+      "frame_hex_path": "wire/frames/hello-ok-v2.hex",
       "sha256": "3a9d89ed858ba25dd92a6ff0b8db3eeafb45cd16c3e024785f47aed1d2ad8097"
     },
     {

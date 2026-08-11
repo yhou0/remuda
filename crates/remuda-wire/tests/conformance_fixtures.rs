@@ -11,6 +11,8 @@ const HELLO_UNKNOWN_FIELD: &str =
     include_str!("../../../conformance/wire/malformed/hello-unknown-field.json");
 const HELLO_OK_RESPONSE: &str =
     include_str!("../../../conformance/wire/responses/hello-ok-v2.json");
+const HELLO_OK_RESPONSE_FRAME_HEX: &str =
+    include_str!("../../../conformance/wire/frames/hello-ok-v2.hex");
 const DOCTOR_CAPACITY_BUSY_RESPONSE: &str =
     include_str!("../../../conformance/wire/responses/doctor-capacity-busy-v2.json");
 const HELLO_RESPONSE_REQUEST_ID_MISMATCH: &str =
@@ -111,6 +113,15 @@ fn cf005_response_fixtures_validate_the_exact_request_id_structurally() {
     let response = parse_v2_response(HELLO_OK_RESPONSE.as_bytes()).expect("valid response");
     assert!(response.ok);
     validate_v2_response_request_id(&response, "cf-hello-001").expect("matching request ID");
+    let response_frame = decode_hex(HELLO_OK_RESPONSE_FRAME_HEX);
+    let response_prefix: [u8; 4] = response_frame[..4]
+        .try_into()
+        .expect("four-byte response frame prefix");
+    assert_eq!(
+        remuda_wire::parse_v2_response_length(response_prefix),
+        Ok(HELLO_OK_RESPONSE.len())
+    );
+    assert_eq!(&response_frame[4..], HELLO_OK_RESPONSE.as_bytes());
 
     assert_eq!(
         format!(

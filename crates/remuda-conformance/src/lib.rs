@@ -261,6 +261,7 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
         "v2_control_response" => {
             parse_v2_response(&bytes)
                 .map_err(|_| format!("fixture {} response parse failed", fixture.id))?;
+            validate_matching_frame(root, fixture, &bytes)?;
         }
         "v2_control_operation_error" => {
             let response = parse_v2_response(&bytes)
@@ -326,8 +327,13 @@ fn validate_matching_frame(root: &Path, fixture: &Fixture, bytes: &[u8]) -> Resu
         .ok_or_else(|| format!("fixture {} frame is too short", fixture.id))?
         .try_into()
         .map_err(|_| format!("fixture {} frame prefix is invalid", fixture.id))?;
-    let length = parse_v2_request_length(prefix)
-        .map_err(|error| format!("fixture {} frame length: {}", fixture.id, error.code()))?;
+    let length = if fixture.kind.starts_with("v2_control_response") {
+        remuda_wire::parse_v2_response_length(prefix)
+            .map_err(|_| format!("fixture {} response frame length is invalid", fixture.id))?
+    } else {
+        parse_v2_request_length(prefix)
+            .map_err(|error| format!("fixture {} frame length: {}", fixture.id, error.code()))?
+    };
     if length != bytes.len() || frame.get(4..) != Some(bytes) {
         return Err(format!(
             "fixture {} frame does not match JSON bytes",
