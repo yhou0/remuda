@@ -42,7 +42,8 @@ remains the next boundary.
 
 `conformance/manifest.json` pins canonical v2 Hello and declared-workload StartSession requests,
 the exact four-byte length-prefixed Hello request and successful Hello response frames, typed Doctor capacity-busy
-responses, and closed-schema/correlation negatives on both request and response envelopes. The Rust artifact test checks manifest references, SHA-256
+responses, and closed-schema/correlation negatives on both request and response envelopes. It also
+pins empty and one-over-limit response frame prefixes. The Rust artifact test checks manifest references, SHA-256
 fixture hashes, frame/payload equality, typed request parsing, exact declared argv boundaries,
 typed malformed-request rejection, structural response request-ID mismatch, and typed operation
 error fields without comparing diagnostic evidence prose.

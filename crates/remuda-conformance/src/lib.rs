@@ -1012,6 +1012,9 @@ fn validate_fixture(root: &Path, fixture: &Fixture) -> Result<(), String> {
             }
         }
         "v2_control_response_malformed" => validate_malformed_response_fixture(fixture, &bytes)?,
+        "v2_control_response_frame_malformed" => {
+            validate_malformed_response_frame_fixture(fixture, &bytes)?;
+        }
         "decision_mapping" => validate_decision_mapping(&bytes)
             .map_err(|error| format!("fixture {} decision mapping: {error}", fixture.id))?,
         "l0_decision_scenario" => validate_decision_scenario(&bytes)
@@ -1046,6 +1049,34 @@ fn validate_malformed_response_fixture(fixture: &Fixture, bytes: &[u8]) -> Resul
     (actual == expected)
         .then_some(())
         .ok_or_else(|| format!("fixture {} returned unexpected response error", fixture.id))
+}
+
+fn validate_malformed_response_frame_fixture(
+    fixture: &Fixture,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let expected = fixture
+        .expected_error
+        .as_deref()
+        .ok_or_else(|| format!("fixture {} has no expected error", fixture.id))?;
+    let frame = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|value| decode_hex(value.trim()))
+        .ok_or_else(|| format!("fixture {} response frame is not lowercase hex", fixture.id))?;
+    let prefix: [u8; 4] = frame
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("fixture {} response frame is not four bytes", fixture.id))?;
+    let actual = remuda_wire::parse_v2_response_length(prefix)
+        .err()
+        .map(remuda_wire::V2ResponseError::code)
+        .ok_or_else(|| format!("fixture {} response frame unexpectedly parsed", fixture.id))?;
+    (actual == expected).then_some(()).ok_or_else(|| {
+        format!(
+            "fixture {} returned unexpected response frame error",
+            fixture.id
+        )
+    })
 }
 
 fn validate_matching_frame(root: &Path, fixture: &Fixture, bytes: &[u8]) -> Result<(), String> {
@@ -1437,7 +1468,7 @@ mod tests {
             .join("conformance");
         assert_eq!(
             decode_only(root),
-            Ok(DecodeOnlyReport { fixture_count: 21 })
+            Ok(DecodeOnlyReport { fixture_count: 23 })
         );
     }
 

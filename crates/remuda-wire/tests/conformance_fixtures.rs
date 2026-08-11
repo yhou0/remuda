@@ -19,6 +19,10 @@ const HELLO_RESPONSE_REQUEST_ID_MISMATCH: &str =
     include_str!("../../../conformance/wire/malformed/hello-response-request-id-mismatch.json");
 const HELLO_RESPONSE_UNKNOWN_FIELD: &str =
     include_str!("../../../conformance/wire/malformed/hello-response-unknown-field.json");
+const EMPTY_RESPONSE_FRAME: &str =
+    include_str!("../../../conformance/wire/frames/malformed/response-empty.hex");
+const OVERSIZE_RESPONSE_FRAME: &str =
+    include_str!("../../../conformance/wire/frames/malformed/response-oversize.hex");
 const START_SESSION_DECLARED: &str =
     include_str!("../../../conformance/wire/requests/start-session-declared-v2.json");
 const START_SESSION_WORKLOAD_UNKNOWN_FIELD: &str =
@@ -152,6 +156,22 @@ fn cf005_response_fixtures_validate_the_exact_request_id_structurally() {
     assert_eq!(
         V2ResponseError::MalformedResponse.code(),
         "malformed_response"
+    );
+    assert_eq!(
+        remuda_wire::parse_v2_response_length(
+            decode_hex(EMPTY_RESPONSE_FRAME)[..4]
+                .try_into()
+                .expect("empty frame prefix")
+        ),
+        Err(V2ResponseError::InvalidFrameLength)
+    );
+    assert_eq!(
+        remuda_wire::parse_v2_response_length(
+            decode_hex(OVERSIZE_RESPONSE_FRAME)[..4]
+                .try_into()
+                .expect("oversize frame prefix")
+        ),
+        Err(V2ResponseError::InvalidFrameLength)
     );
 }
 

@@ -139,6 +139,20 @@
       "kind": "l1_attach_reconnect_scenario",
       "path": "scenarios/attach-reconnect.json",
       "sha256": "778a415298846783b0a5cdec858c69a4e104b5d4a9122472ac6bfba200103adb"
+    },
+    {
+      "id": "CF-005-response-empty-frame",
+      "kind": "v2_control_response_frame_malformed",
+      "path": "wire/frames/malformed/response-empty.hex",
+      "expected_error": "invalid_response_frame_length",
+      "sha256": "22dbe6b7b70a64966e31813e597db3e863492d341bee2fb05c0e8864773387af"
+    },
+    {
+      "id": "CF-005-response-oversize-frame",
+      "kind": "v2_control_response_frame_malformed",
+      "path": "wire/frames/malformed/response-oversize.hex",
+      "expected_error": "invalid_response_frame_length",
+      "sha256": "5c592995fa79498e624604211a907f3435ebcaa8cd12729bce6e8f17e37eb436"
     }
   ]
 }
