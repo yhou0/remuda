@@ -13,7 +13,18 @@ fn main() {
             remuda_conformance::mock_daemon_scenarios(root)
                 .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 2 })
         }
-        _ => Err("usage: remuda-conformance <decode-only|mock-daemon> [CONFORMANCE_ROOT]".into()),
+        [command, daemon_binary] if command == "mock-daemon-process" => {
+            remuda_conformance::mock_daemon_process_capacity_scenario(
+                default_root(),
+                daemon_binary,
+            )
+            .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 1 })
+        }
+        [command, daemon_binary, root] if command == "mock-daemon-process" => {
+            remuda_conformance::mock_daemon_process_capacity_scenario(root, daemon_binary)
+                .map(|()| remuda_conformance::DecodeOnlyReport { fixture_count: 1 })
+        }
+        _ => Err("usage: remuda-conformance <decode-only|mock-daemon|mock-daemon-process REMUDAD_BIN> [CONFORMANCE_ROOT]".into()),
     };
     match result {
         Ok(report) => println!("conformance: {} fixture mode passed", report.fixture_count),

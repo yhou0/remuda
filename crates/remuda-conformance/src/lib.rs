@@ -14,6 +14,8 @@ use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// One successful decode-only corpus validation summary.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -167,6 +169,200 @@ pub fn mock_daemon_scenarios(root: impl AsRef<Path>) -> Result<(), String> {
     let root = root.as_ref();
     mock_daemon_capacity_scenario(root)?;
     mock_daemon_author_actionable_scenario(root)
+}
+
+/// Executes the capacity scenario against a separately spawned `remudad --provider mock` process.
+///
+/// # Errors
+///
+/// Returns a non-secret failure when the supplied daemon binary cannot serve the pinned public
+/// capacity scenario or leaves more than one public session record.
+pub fn mock_daemon_process_capacity_scenario(
+    root: impl AsRef<Path>,
+    daemon_binary: impl AsRef<Path>,
+) -> Result<(), String> {
+    let root = root.as_ref();
+    decode_only(root)?;
+    let bytes = fs::read(root.join("scenarios/capacity-busy.json"))
+        .map_err(|error| format!("read capacity scenario: {error}"))?;
+    validate_decision_scenario(&bytes).map_err(|error| format!("capacity scenario: {error}"))?;
+    let scenario: DecisionScenario = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("decode capacity scenario: {error}"))?;
+    let mut daemon = ProcessDaemon::start(daemon_binary.as_ref(), 1)?;
+    let first = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-capacity-first",
+        "att-cf-process-capacity-first",
+        "cf-process-capacity-first-001",
+    )?;
+    if !first.ok || first.error.is_some() {
+        return Err("process capacity scenario first StartSession was not accepted".into());
+    }
+    let second = call_process_daemon_start(
+        daemon.socket_path(),
+        "cf-process-capacity-second",
+        "att-cf-process-capacity-second",
+        &scenario.request.idempotency_key,
+    )?;
+    let error = second
+        .error
+        .filter(|_| !second.ok && second.body.is_none())
+        .ok_or("process capacity scenario second StartSession was not an operation error")?;
+    if error.operation != scenario.request.operation
+        || error.class != scenario.outcome.class
+        || error.code != "capacity_busy"
+        || error.retryable
+    {
+        return Err("process capacity scenario returned an unexpected typed outcome".into());
+    }
+    let sessions = read_process_daemon_sessions(daemon.socket_path())?;
+    if sessions.matches("OK\tSESSION").count() != 1 {
+        return Err("process capacity scenario did not retain exactly one session".into());
+    }
+    daemon.assert_running()
+}
+
+struct ProcessDaemon {
+    child: Child,
+    directory: PathBuf,
+    socket: PathBuf,
+}
+
+impl ProcessDaemon {
+    fn start(daemon_binary: &Path, max_sessions: usize) -> Result<Self, String> {
+        let directory =
+            PathBuf::from("/tmp").join(format!("rcp-{}-{}", std::process::id(), process_nonce()));
+        fs::create_dir(&directory)
+            .map_err(|error| format!("create process fixture root: {error}"))?;
+        let socket = directory.join("remudad.sock");
+        let state = directory.join("state");
+        let child = Command::new(daemon_binary)
+            .args(["serve", "--provider", "mock", "--state-dir"])
+            .arg(state)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--max-sessions")
+            .arg(max_sessions.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("spawn mock daemon process: {error}"))?;
+        let mut daemon = Self {
+            child,
+            directory,
+            socket,
+        };
+        daemon.wait_for_socket()?;
+        Ok(daemon)
+    }
+
+    fn socket_path(&self) -> &Path {
+        &self.socket
+    }
+
+    fn wait_for_socket(&mut self) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = self
+                .child
+                .try_wait()
+                .map_err(|error| format!("observe mock daemon startup: {error}"))?
+            {
+                return Err(format!(
+                    "mock daemon exited during startup with {status}: {}",
+                    self.stderr()
+                ));
+            }
+            if UnixStream::connect(&self.socket).is_ok() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("mock daemon did not create its UDS socket before timeout".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn assert_running(&mut self) -> Result<(), String> {
+        self.child
+            .try_wait()
+            .map_err(|error| format!("observe mock daemon process: {error}"))?
+            .map_or(Ok(()), |status| {
+                Err(format!(
+                    "mock daemon process exited unexpectedly with {status}"
+                ))
+            })
+    }
+
+    fn stderr(&mut self) -> String {
+        let mut output = String::new();
+        if let Some(mut stderr) = self.child.stderr.take() {
+            let _ = stderr.read_to_string(&mut output);
+        }
+        output.trim().to_owned()
+    }
+}
+
+impl Drop for ProcessDaemon {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn call_process_daemon_start(
+    socket: &Path,
+    request_id: &str,
+    attempt_id: &str,
+    idempotency_key: &str,
+) -> Result<remuda_wire::V2Response, String> {
+    let mut client = UnixStream::connect(socket)
+        .map_err(|error| format!("connect mock daemon process: {error}"))?;
+    write_control_frame(
+        &mut client,
+        r#"{"protocol":{"major":2,"minor":0},"request_id":"cf-process-hello","operation":"Hello","body":{"client_name":"remuda-conformance","supported_versions":[{"major":2,"minor":0}]}}"#,
+    )?;
+    let hello = read_control_frame(&mut client)?;
+    if !parse_v2_response(&hello)
+        .map_err(|_| "mock daemon process Hello response was invalid")?
+        .ok
+    {
+        return Err("mock daemon process Hello negotiation failed".into());
+    }
+    let request = format!(
+        r#"{{"protocol":{{"major":2,"minor":0}},"request_id":"{request_id}","operation":"StartSession","body":{{"attempt_id":"{attempt_id}","idempotency_key":"{idempotency_key}","image":{{"reference":"ghcr.io/example/macos","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required_capabilities":{{"os":"darwin","xcode":"16.4","simulator":"ios-18"}}}}}}"#
+    );
+    write_control_frame(&mut client, &request)?;
+    client
+        .shutdown(Shutdown::Write)
+        .map_err(|error| format!("finish process daemon request: {error}"))?;
+    let response = read_control_frame(&mut client)?;
+    parse_v2_response(&response).map_err(|_| "mock daemon process response was invalid".into())
+}
+
+fn read_process_daemon_sessions(socket: &Path) -> Result<String, String> {
+    let mut stream = UnixStream::connect(socket)
+        .map_err(|error| format!("connect process daemon inspection: {error}"))?;
+    stream
+        .write_all(b"PS\n")
+        .and_then(|()| stream.shutdown(Shutdown::Write))
+        .map_err(|error| format!("write process daemon inspection: {error}"))?;
+    let mut response = String::new();
+    stream
+        .take(128 * 1024)
+        .read_to_string(&mut response)
+        .map_err(|error| format!("read process daemon inspection: {error}"))?;
+    Ok(response)
+}
+
+fn process_nonce() -> String {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    format!("{:x}-{timestamp:x}", std::process::id())
 }
 
 fn call_mock_daemon_start(

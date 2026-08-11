@@ -31,3 +31,15 @@ It validates the corpus first, then uses the real `remudad` UDS connection handl
 `MockProvider`. The pinned capacity scenario proves the second StartSession produces a typed
 `capacity_busy` response, while the author-actionable scenario proves an immutable idempotency-key
 conflict returns `idempotency_conflict`; neither creates another provider resource.
+
+To exercise the process boundary with a built daemon binary:
+
+```text
+cargo build -p remudad
+cargo run -p remuda-conformance -- mock-daemon-process target/debug/remudad
+```
+
+This mode starts `remudad serve --provider mock`, executes the capacity scenario over its actual
+socket, and reads public `PS` output to confirm exactly one durable session is retained. It uses a
+short, process-owned `/tmp/rcp-*` directory because macOS UDS paths are length-bounded, and removes
+only that directory when the child is reaped.
